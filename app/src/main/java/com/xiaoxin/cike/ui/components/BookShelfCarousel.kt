@@ -1,5 +1,7 @@
 package com.xiaoxin.cike.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,9 +46,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Dialog
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
-import kotlinx.coroutines.delay
+import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -70,8 +72,8 @@ private val CoverPalette = listOf(
 
 /**
  * Horizontal rectangular book-cover carousel.
- * Swiping or tapping a book ONLY selects it (with smooth depth/tilt animation).
- * Studying starts explicitly from the "开始" button on HomeScreen.
+ * - Clicking or swiping smoothly transfers the white specular rim glow to the active book.
+ * - Clicking "×" opens a compact modal confirmation dialog before deleting.
  */
 @Composable
 fun BookShelfCarousel(
@@ -79,6 +81,7 @@ fun BookShelfCarousel(
     activeBookId: String?,
     onSelectBook: (String) -> Unit,
     onDeleteBook: (String) -> Unit,
+    onRenameBook: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (books.isEmpty()) return
@@ -86,27 +89,21 @@ fun BookShelfCarousel(
     val t = LocalVocabTokens.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
-    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+    var bookPendingDelete by remember { mutableStateOf<WordBookSummary?>(null) }
+    var bookPendingRename by remember { mutableStateOf<WordBookSummary?>(null) }
 
     val activeIndex = books.indexOfFirst { it.id == activeBookId }.coerceAtLeast(0)
     val pagerState = rememberPagerState(initialPage = activeIndex, pageCount = { books.size })
 
-    LaunchedEffect(pendingDeleteId) {
-        if (pendingDeleteId != null) {
-            delay(3000L)
-            pendingDeleteId = null
-        }
-    }
-
-    // Sync external activeBookId changes (e.g., after importing or deleting a book)
+    // Sync external activeBookId changes (e.g., after importing or deleting)
     LaunchedEffect(activeBookId, books.size) {
         val target = books.indexOfFirst { it.id == activeBookId }
-        if (target >= 0 && target != pagerState.currentPage && !pagerState.isScrollInProgress) {
+        if (target >= 0 && target != pagerState.targetPage && !pagerState.isScrollInProgress) {
             pagerState.animateScrollToPage(target)
         }
     }
 
-    // Sync swipe selection back to ViewModel
+    // Sync drag-swipe settled page back to ViewModel
     LaunchedEffect(pagerState, books) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
@@ -135,7 +132,7 @@ fun BookShelfCarousel(
                 style = TextStyle(color = t.muted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             )
             BasicText(
-                text = "${(pagerState.currentPage + 1).coerceAtMost(books.size)} / ${books.size}",
+                text = "${(activeIndex + 1).coerceAtMost(books.size)} / ${books.size}",
                 style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum")
             )
         }
@@ -152,10 +149,17 @@ fun BookShelfCarousel(
             val book = books[page]
             val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
             val absOffset = abs(pageOffset).coerceIn(0f, 1.5f)
-            val selected = page == pagerState.currentPage
+            // Drive white edge highlight directly from activeBookId so it transfers immediately on tap!
+            val isSelected = (book.id == (activeBookId ?: books.firstOrNull()?.id))
+            val rimAlpha by animateFloatAsState(
+                targetValue = if (isSelected) 0.92f else 0.16f,
+                animationSpec = tween(260),
+                label = "book-rim-alpha"
+            )
+            val rimWidth = if (isSelected) 1.75.dp else 0.5.dp
             val style = CoverPalette[abs(book.id.hashCode()) % CoverPalette.size]
             val ratio = if (book.totalCount > 0) (book.masteredCount.toFloat() / book.totalCount).coerceIn(0f, 1f) else 0f
-            val armed = pendingDeleteId == book.id
+            val shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp)
 
             Box(
                 modifier = Modifier
@@ -165,18 +169,18 @@ fun BookShelfCarousel(
                         val scale = lerp(1f, 0.88f, absOffset.coerceIn(0f, 1f))
                         scaleX = scale
                         scaleY = scale
-                        alpha = lerp(1f, 0.66f, absOffset.coerceIn(0f, 1f))
+                        alpha = lerp(1f, 0.68f, absOffset.coerceIn(0f, 1f))
                         translationY = absOffset * 12f * density * 0.35f
                         rotationY = (-pageOffset * 11f).coerceIn(-16f, 16f)
                         cameraDistance = 12f * density
                     }
                     .shadow(
-                        elevation = if (selected) 10.dp else 4.dp,
-                        shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp),
-                        ambientColor = style.bottomColor.copy(alpha = 0.28f),
-                        spotColor = style.bottomColor.copy(alpha = 0.34f)
+                        elevation = if (isSelected) 12.dp else 4.dp,
+                        shape = shape,
+                        ambientColor = if (isSelected) Color.White.copy(alpha = 0.25f) else style.bottomColor.copy(alpha = 0.25f),
+                        spotColor = style.bottomColor.copy(alpha = 0.36f)
                     )
-                    .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp))
+                    .clip(shape)
                     .background(
                         Brush.linearGradient(
                             colors = listOf(style.topColor, style.bottomColor),
@@ -185,26 +189,30 @@ fun BookShelfCarousel(
                         )
                     )
                     .border(
-                        width = if (selected) 1.25.dp else 0.5.dp,
-                        color = if (selected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.20f),
-                        shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp)
+                        width = rimWidth,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = rimAlpha),
+                                style.foilColor.copy(alpha = rimAlpha * 0.65f),
+                                Color.White.copy(alpha = rimAlpha * 0.85f)
+                            )
+                        ),
+                        shape = shape
                     )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
                         onSelectBook(book.id)
-                        if (page != pagerState.currentPage) {
-                            scope.launch { pagerState.animateScrollToPage(page) }
-                        }
+                        scope.launch { pagerState.animateScrollToPage(page) }
                     }
             ) {
-                // Subtle diagonal specular sheen on the cover
+                // Subtle diagonal sheen on the cover
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawLine(
-                        color = Color.White.copy(alpha = 0.10f),
-                        start = Offset(size.width * 0.25f, 0f),
-                        end = Offset(size.width, size.height * 0.65f),
+                        color = Color.White.copy(alpha = if (isSelected) 0.14f else 0.08f),
+                        start = Offset(size.width * 0.22f, 0f),
+                        end = Offset(size.width, size.height * 0.66f),
                         strokeWidth = 36f
                     )
                 }
@@ -220,7 +228,7 @@ fun BookShelfCarousel(
                                 colors = listOf(
                                     style.spineColor.copy(alpha = 0.92f),
                                     Color.Black.copy(alpha = 0.24f),
-                                    Color.White.copy(alpha = 0.18f),
+                                    Color.White.copy(alpha = 0.20f),
                                     Color.Transparent
                                 )
                             )
@@ -243,29 +251,37 @@ fun BookShelfCarousel(
                                 .width(24.dp)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(style.foilColor.copy(alpha = 0.85f))
+                                .background(style.foilColor.copy(alpha = 0.9f))
                         )
-                        if (selected) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (armed) Color(0xFFE11D48).copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.22f))
+                                    .background(Color.Black.copy(alpha = 0.20f))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
-                                    ) {
-                                        if (armed) {
-                                            pendingDeleteId = null
-                                            onDeleteBook(book.id)
-                                        } else {
-                                            pendingDeleteId = book.id
-                                        }
-                                    }
+                                    ) { bookPendingRename = book }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                BasicText(
+                                    text = "✎",
+                                    style = TextStyle(color = Color.White, fontSize = 10.sp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.24f))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { bookPendingDelete = book }
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 BasicText(
-                                    text = if (armed) "删除" else "×",
-                                    style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    text = "×",
+                                    style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 )
                             }
                         }
@@ -286,7 +302,7 @@ fun BookShelfCarousel(
                         BasicText(
                             text = "${book.totalCount} 词 · ${book.dueCount} 待复习",
                             style = TextStyle(
-                                color = style.foilColor.copy(alpha = 0.92f),
+                                color = style.foilColor.copy(alpha = 0.94f),
                                 fontSize = 11.5.sp,
                                 fontFeatureSettings = "tnum"
                             )
@@ -314,19 +330,135 @@ fun BookShelfCarousel(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             BasicText(
-                                text = if (selected) "已选中" else "点击切换",
-                                style = TextStyle(color = Color.White.copy(alpha = 0.72f), fontSize = 10.5.sp)
+                                text = if (isSelected) "已选中" else "点击切换",
+                                style = TextStyle(color = Color.White.copy(alpha = 0.78f), fontSize = 10.5.sp)
                             )
                             BasicText(
                                 text = "${(ratio * 100).toInt()}%",
                                 style = TextStyle(
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    color = Color.White.copy(alpha = 0.92f),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     fontFeatureSettings = "tnum"
                                 )
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Compact modal confirmation dialog for book deletion
+    val deleting = bookPendingDelete
+    if (deleting != null) {
+        Dialog(onDismissRequest = { bookPendingDelete = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(24.dp))
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                BasicText(
+                    text = "删除词书",
+                    style = TextStyle(color = t.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                )
+                BasicText(
+                    text = "确定删除「${deleting.title}」及其复习进度？",
+                    style = TextStyle(color = t.inkSecondary, fontSize = 14.5.sp, lineHeight = 21.sp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.surfaceTonal)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { bookPendingDelete = null }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "取消",
+                            style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.again)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                val targetId = deleting.id
+                                bookPendingDelete = null
+                                onDeleteBook(targetId)
+                            }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "删除",
+                            style = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val renaming = bookPendingRename
+    if (renaming != null) {
+        var newTitle by remember(renaming.id) { mutableStateOf(renaming.title) }
+        Dialog(onDismissRequest = { bookPendingRename = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(24.dp))
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                BasicText("重命名词书", style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold))
+                Box(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = t.ink, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(t.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { bookPendingRename = null }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText("取消", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(t.accent)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                if (newTitle.isNotBlank()) onRenameBook(renaming.id, newTitle.trim())
+                                bookPendingRename = null
+                            }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText("保存", style = TextStyle(color = t.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
                     }
                 }
             }

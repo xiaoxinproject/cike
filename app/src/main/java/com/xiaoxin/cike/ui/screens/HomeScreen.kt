@@ -15,18 +15,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.components.BookShelfCarousel
+import com.xiaoxin.cike.ui.components.HeatmapCard
 import com.xiaoxin.cike.ui.components.PaceSparklineCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.vocabSurface
@@ -37,17 +43,37 @@ fun HomeScreen(
     activeBookId: String?,
     dueCount: Int,
     masteredCount: Int,
+    wrongCount: Int,
+    starredCount: Int,
     todayReviews: Int,
+    streakDays: Int,
     last7DaysPace: List<Float>,
+    dailyCounts70: List<Int>,
     dailyGoal: Int,
     onSelectBook: (String) -> Unit,
     onStartBookStudy: (String) -> Unit,
     onDeleteBook: (String) -> Unit,
+    onRenameBook: (String, String) -> Unit,
+    onOpenWordList: (String) -> Unit,
+    onOpenWrongBook: () -> Unit,
+    onOpenStarredBook: () -> Unit,
     onImportBook: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
-    val activeBook = books.firstOrNull { it.id == activeBookId } ?: books.firstOrNull()
+    var searchBookQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(0) } // 0 = 默认, 1 = 进度, 2 = 词数
+
+    val displayBooks = remember(books, searchBookQuery, sortMode) {
+        val q = searchBookQuery.trim().lowercase()
+        val filtered = if (q.isEmpty()) books else books.filter { it.title.lowercase().contains(q) }
+        when (sortMode) {
+            1 -> filtered.sortedByDescending { if (it.totalCount > 0) it.masteredCount.toFloat() / it.totalCount else 0f }
+            2 -> filtered.sortedByDescending { it.totalCount }
+            else -> filtered
+        }
+    }
+    val activeBook = displayBooks.firstOrNull { it.id == activeBookId } ?: displayBooks.firstOrNull() ?: books.firstOrNull()
 
     Column(
         modifier = modifier
@@ -68,10 +94,7 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onImportBook() }
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onImportBook() }
                     .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 BasicText(
@@ -90,54 +113,109 @@ fun HomeScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             MetricTile("待复习", "$dueCount", Modifier.weight(1f))
             MetricTile("已掌握", "$masteredCount", Modifier.weight(1f))
         }
 
-        // Physical book-cover shelf: swipe or tap ONLY selects a book
-        if (books.isNotEmpty()) {
-            BookShelfCarousel(
-                books = books,
-                activeBookId = activeBook?.id,
-                onSelectBook = onSelectBook,
-                onDeleteBook = onDeleteBook,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+        // Quick virtual books: 错词本 & 收藏本
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            QuickChipTile("错词本", "$wrongCount 词", onOpenWrongBook, Modifier.weight(1f))
+            QuickChipTile("收藏本", "$starredCount 词", onOpenStarredBook, Modifier.weight(1f))
         }
 
-        // Explicit primary action button: user enters study mode ONLY after tapping "开始"
+        // Primary "开始背词" card + Word List entry ABOVE the book shelf
         if (activeBook != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
                     .background(t.accent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onStartBookStudy(activeBook.id) }
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onStartBookStudy(activeBook.id) }
+                    .padding(horizontal = 18.dp, vertical = 15.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    BasicText(
-                        text = activeBook.title,
-                        style = TextStyle(color = t.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    )
+                Column(modifier = Modifier.weight(1f)) {
+                    BasicText(activeBook.title, style = TextStyle(color = t.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                     BasicText(
                         text = "${activeBook.dueCount} 待复习 · 共 ${activeBook.totalCount} 词",
                         style = TextStyle(color = t.onAccent.copy(alpha = 0.85f), fontSize = 12.5.sp, fontFeatureSettings = "tnum")
                     )
                 }
-                BasicText(
-                    text = "开始 →",
-                    style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(t.onAccent.copy(alpha = 0.18f))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenWordList(activeBook.id) }
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                    ) {
+                        BasicText("词表", style = TextStyle(color = t.onAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                    BasicText("开始 →", style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                }
             }
         }
+
+        // Compact book search & sort bar
+        if (books.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .vocabSurface(shape = RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    BasicTextField(
+                        value = searchBookQuery,
+                        onValueChange = { searchBookQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = t.ink, fontSize = 12.5.sp),
+                        cursorBrush = SolidColor(t.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (searchBookQuery.isEmpty()) BasicText("筛选词书", style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+                            inner()
+                        }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .vocabSurface(shape = RoundedCornerShape(12.dp), useTonalFill = true)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { sortMode = (sortMode + 1) % 3 }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    BasicText(
+                        text = when (sortMode) { 1 -> "按进度"; 2 -> "按词数"; else -> "默认序" },
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+        }
+
+        if (displayBooks.isNotEmpty()) {
+            BookShelfCarousel(
+                books = displayBooks,
+                activeBookId = activeBook?.id,
+                onSelectBook = onSelectBook,
+                onDeleteBook = onDeleteBook,
+                onRenameBook = onRenameBook
+            )
+        }
+
+        // 10-week study calendar heatmap + streak days
+        HeatmapCard(dailyCounts70 = dailyCounts70, streakDays = streakDays)
 
         Spacer(Modifier.height(86.dp))
     }
@@ -146,16 +224,28 @@ fun HomeScreen(
 @Composable
 private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
     val t = LocalVocabTokens.current
-    Column(
-        modifier = modifier
-            .vocabSurface()
-            .padding(16.dp)
-    ) {
-        BasicText(text = label, style = TextStyle(color = t.muted, fontSize = 12.5.sp))
-        Spacer(Modifier.height(4.dp))
+    Column(modifier = modifier.vocabSurface().padding(15.dp)) {
+        BasicText(text = label, style = TextStyle(color = t.muted, fontSize = 12.sp))
+        Spacer(Modifier.height(3.dp))
         BasicText(
             text = value,
-            style = TextStyle(color = t.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+            style = TextStyle(color = t.ink, fontSize = 23.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
         )
+    }
+}
+
+@Composable
+private fun QuickChipTile(title: String, subtitle: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val t = LocalVocabTokens.current
+    Row(
+        modifier = modifier
+            .vocabSurface(shape = RoundedCornerShape(16.dp), useTonalFill = true)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(title, style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
+        BasicText(subtitle, style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
     }
 }

@@ -91,6 +91,8 @@ fun FloatingPillNav(
                 ) {
                     BasicText(
                         text = tab.label,
+                        maxLines = 1,
+                        softWrap = false,
                         style = TextStyle(
                             color = fg,
                             fontSize = 14.sp,
