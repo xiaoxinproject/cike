@@ -13,7 +13,7 @@ import java.security.MessageDigest
 
 /**
  * Bidirectional parser for Xiaoxintiku (.xxt) single-bank and xxtk-bundle JSON files.
- * Keeps UTF-8 without BOM and preserves strict schema compatibility.
+ * Card keys are scoped by bookId so identical words across different books never collide.
  */
 object XxtParser {
     private val json = Json {
@@ -33,7 +33,7 @@ object XxtParser {
         }
     }
 
-    fun bankToCards(bank: XxtBank): List<WordCard> {
+    fun bankToCards(bank: XxtBank, bookId: String = stableKeyHash(bank.title, "book")): List<WordCard> {
         return bank.questions.map { q ->
             val chapter = q.chapter?.takeIf { it.isNotBlank() } ?: "默认单元"
             val lines = q.explanation.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -44,7 +44,7 @@ object XxtParser {
             else listOfNotNull(lines.firstOrNull { it != phonetic })
 
             WordCard(
-                keyHash = stableKeyHash(q.question, chapter),
+                keyHash = stableKeyHash(q.question, chapter, bookId),
                 word = q.question.trim(),
                 phonetic = phonetic,
                 coreMeanings = core,
@@ -81,9 +81,10 @@ object XxtParser {
         return json.encodeToString(bundle)
     }
 
-    fun stableKeyHash(word: String, chapter: String): String {
+    fun stableKeyHash(word: String, chapter: String, bookId: String = "global"): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val bytes = md.digest("${word.trim().lowercase()}|${chapter.trim()}".toByteArray(Charsets.UTF_8))
+        val payload = "${bookId.trim()}|${word.trim().lowercase()}|${chapter.trim()}"
+        val bytes = md.digest(payload.toByteArray(Charsets.UTF_8))
         return bytes.take(12).joinToString("") { "%02x".format(it) }
     }
 }

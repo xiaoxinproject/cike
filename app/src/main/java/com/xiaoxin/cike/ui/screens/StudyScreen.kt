@@ -1,9 +1,18 @@
 package com.xiaoxin.cike.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +22,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -20,6 +31,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,6 +68,7 @@ import com.xiaoxin.cike.domain.study.SpellingResult
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.VocabMotion
 import com.xiaoxin.cike.ui.theme.vocabSurface
+import kotlin.math.abs
 
 enum class StudyMode(val label: String) {
     FLASHCARD("闪卡"),
@@ -63,10 +78,13 @@ enum class StudyMode(val label: String) {
 
 @Composable
 fun StudyScreen(
+    bookTitle: String,
     card: WordCard?,
     allCards: List<WordCard>,
     progressIndex: Int,
     totalCount: Int,
+    autoSpeak: Boolean,
+    onBack: () -> Unit,
     onRate: (ReviewRating) -> Unit,
     onSpeak: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -74,13 +92,38 @@ fun StudyScreen(
     val t = LocalVocabTokens.current
     var studyMode by remember { mutableStateOf(StudyMode.FLASHCARD) }
 
+    BackHandler(onBack = onBack)
+
+    LaunchedEffect(card?.keyHash, autoSpeak) {
+        if (autoSpeak && card != null) onSpeak(card.word)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .vocabSurface(shape = RoundedCornerShape(999.dp))
+                        .clickable { onBack() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    BasicText("← 返回", style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium))
+                }
+                BasicText(bookTitle, style = TextStyle(color = t.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                BasicText("$progressIndex / $totalCount", style = TextStyle(color = t.muted, fontSize = 12.5.sp, fontFeatureSettings = "tnum"))
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -111,14 +154,12 @@ fun StudyScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                BasicText("卡片 $progressIndex / $totalCount", style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum"))
-                BasicText(card?.chapter ?: "", style = TextStyle(color = t.muted, fontSize = 12.sp))
-            }
             val fraction = if (totalCount > 0) progressIndex.toFloat() / totalCount else 0f
+            val animFrac by animateFloatAsState(
+                targetValue = fraction.coerceIn(0f, 1f),
+                animationSpec = VocabMotion.CrispSpring,
+                label = "progress-frac"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -128,7 +169,7 @@ fun StudyScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                        .fillMaxWidth(animFrac)
                         .height(3.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(t.accent)
@@ -136,22 +177,28 @@ fun StudyScreen(
             }
         }
 
-        if (card == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(320.dp)
-                    .vocabSurface(),
-                contentAlignment = Alignment.Center
-            ) {
-                BasicText("今日复习已完成", style = TextStyle(color = t.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold))
-            }
-            Spacer(Modifier.height(76.dp))
-        } else {
-            when (studyMode) {
-                StudyMode.FLASHCARD -> FlashcardContent(card, onRate, onSpeak)
-                StudyMode.CHOICE -> ChoiceQuizContent(card, allCards, onRate, onSpeak)
-                StudyMode.SPELLING -> SpellingContent(card, onRate, onSpeak)
+        AnimatedContent(
+            targetState = card,
+            transitionSpec = {
+                (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)))
+                    .togetherWith(slideOutHorizontally(tween(220)) { -it / 3 } + fadeOut(tween(180)))
+            },
+            label = "word-transition",
+            modifier = Modifier.weight(1f).padding(top = 18.dp)
+        ) { targetCard ->
+            if (targetCard == null) {
+                Box(
+                    modifier = Modifier.fillMaxSize().vocabSurface(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("已完成", style = TextStyle(color = t.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold))
+                }
+            } else {
+                when (studyMode) {
+                    StudyMode.FLASHCARD -> FlashcardContent(targetCard, onRate, onSpeak)
+                    StudyMode.CHOICE -> ChoiceQuizContent(targetCard, allCards, onRate, onSpeak) { studyMode = StudyMode.FLASHCARD }
+                    StudyMode.SPELLING -> SpellingContent(targetCard, onRate, onSpeak)
+                }
             }
         }
     }
@@ -166,9 +213,14 @@ private fun FlashcardContent(
     val t = LocalVocabTokens.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current.density
+    val focusRequester = remember { FocusRequester() }
 
     var revealed by remember(card.keyHash) { mutableStateOf(false) }
     var dragX by remember(card.keyHash) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(card.keyHash) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
     val flipAngle by animateFloatAsState(
         targetValue = if (revealed) 180f else 0f,
@@ -180,11 +232,14 @@ private fun FlashcardContent(
         animationSpec = VocabMotion.CrispSpring,
         label = "card-drag"
     )
+    val dragRatio = (abs(animatedDragX) / 220f).coerceIn(0f, 1f)
     val state = FsrsState(card.stability, card.difficulty, card.reps, card.lapses, 0.0, card.dueAtEpochMs)
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
+            .focusRequester(focusRequester)
+            .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
@@ -197,96 +252,131 @@ private fun FlashcardContent(
                     else -> false
                 }
             },
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(340.dp)
-                .pointerInput(card.keyHash) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            when {
-                                dragX > 220f -> {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRate(ReviewRating.GOOD)
-                                }
-                                dragX < -220f -> {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRate(ReviewRating.AGAIN)
-                                }
-                            }
-                            dragX = 0f
-                        },
-                        onDragCancel = { dragX = 0f },
-                        onHorizontalDrag = { _, delta -> dragX += delta }
-                    )
-                }
-                .graphicsLayer {
-                    translationX = animatedDragX
-                    rotationZ = (animatedDragX / 45f).coerceIn(-8f, 8f)
-                    rotationY = flipAngle
-                    cameraDistance = 12f * density
-                }
-                .vocabSurface(shape = RoundedCornerShape(26.dp))
-                .clickable {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    revealed = !revealed
-                }
-                .padding(28.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f),
             contentAlignment = Alignment.Center
         ) {
-            if (flipAngle <= 90f) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (card.tags.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(t.accentTonal)
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            BasicText(card.tags.joinToString(" · "), style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium))
-                        }
-                        Spacer(Modifier.height(16.dp))
+            // Backing card dynamically rises and scales up as user drags top card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.94f)
+                    .height(344.dp)
+                    .graphicsLayer {
+                        val s = 0.94f + 0.06f * dragRatio
+                        scaleX = s
+                        scaleY = s
+                        translationY = 16f * (1f - dragRatio)
+                        alpha = 0.45f + 0.45f * dragRatio
                     }
-                    BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp))
-                    if (card.phonetic.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
+                    .vocabSurface(shape = RoundedCornerShape(26.dp), useTonalFill = true)
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(352.dp)
+                    .pointerInput(card.keyHash) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                when {
+                                    dragX > 180f -> {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRate(ReviewRating.GOOD)
+                                    }
+                                    dragX < -180f -> {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRate(ReviewRating.AGAIN)
+                                    }
+                                }
+                                dragX = 0f
+                            },
+                            onDragCancel = { dragX = 0f },
+                            onHorizontalDrag = { _, delta -> dragX += delta }
+                        )
+                    }
+                    .graphicsLayer {
+                        translationX = animatedDragX
+                        rotationZ = (animatedDragX / 42f).coerceIn(-8f, 8f)
+                        rotationY = flipAngle
+                        cameraDistance = 12f * density
+                    }
+                    .vocabSurface(shape = RoundedCornerShape(26.dp))
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        revealed = !revealed
+                    }
+                    .padding(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (flipAngle <= 90f) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (card.tags.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(t.accentTonal)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                BasicText(card.tags.joinToString(" · "), style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+                            }
+                            Spacer(Modifier.height(18.dp))
+                        }
+                        BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp))
+                        Spacer(Modifier.height(12.dp))
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(t.surfaceTonal)
                                 .clickable { onSpeak(card.word) }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp, vertical = 7.dp)
                         ) {
-                            BasicText("${card.phonetic}  🔊", style = TextStyle(color = t.inkSecondary, fontSize = 14.sp))
+                            BasicText(
+                                text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "发音  🔊",
+                                style = TextStyle(color = t.inkSecondary, fontSize = 14.sp)
+                            )
                         }
                     }
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxSize().graphicsLayer { rotationY = 180f },
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 26.sp, fontWeight = FontWeight.Bold))
-                        Spacer(Modifier.height(10.dp))
-                        BasicText(card.explanation.ifBlank { card.coreMeanings.joinToString("；") }, style = TextStyle(color = t.inkSecondary, fontSize = 16.sp, lineHeight = 25.sp))
-                        if (card.exampleEn.isNotBlank()) {
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationY = 180f },
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 26.sp, fontWeight = FontWeight.Bold))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(t.surfaceTonal)
+                                        .clickable { onSpeak(card.word) }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText("🔊", style = TextStyle(fontSize = 14.sp))
+                                }
+                            }
                             Spacer(Modifier.height(12.dp))
-                            BasicText(card.exampleEn, style = TextStyle(color = t.muted, fontSize = 14.sp, lineHeight = 22.sp))
+                            BasicText(card.explanation.ifBlank { card.coreMeanings.joinToString("；") }, style = TextStyle(color = t.inkSecondary, fontSize = 16.sp, lineHeight = 25.sp))
+                            if (card.exampleEn.isNotBlank()) {
+                                Spacer(Modifier.height(14.dp))
+                                BasicText(card.exampleEn, style = TextStyle(color = t.muted, fontSize = 14.sp, lineHeight = 22.sp))
+                            }
                         }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        BasicText("难度 %.1f".format(state.difficulty), style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum"))
-                        BasicText("复习 ${state.reps} 次", style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum"))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            BasicText("难度 %.1f".format(state.difficulty), style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum"))
+                            BasicText("复习 ${state.reps}", style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum"))
+                        }
                     }
                 }
             }
         }
 
         RatingBar(state = state, onRate = onRate)
-        Spacer(Modifier.height(62.dp))
     }
 }
 
@@ -295,10 +385,33 @@ private fun ChoiceQuizContent(
     card: WordCard,
     allCards: List<WordCard>,
     onRate: (ReviewRating) -> Unit,
-    onSpeak: (String) -> Unit
+    onSpeak: (String) -> Unit,
+    onSwitchToFlashcard: () -> Unit
 ) {
     val t = LocalVocabTokens.current
-    val options = remember(card.keyHash, allCards.size) {
+    if (allCards.size < 4) {
+        Box(
+            modifier = Modifier.fillMaxSize().vocabSurface().padding(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                BasicText("当前词书不足 4 词", style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(t.accent)
+                        .clickable { onSwitchToFlashcard() }
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    BasicText("切回闪卡", style = TextStyle(color = t.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                }
+            }
+        }
+        return
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    val options = remember(card.keyHash, allCards) {
         val correctText = card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(20) }
         val distractors = allCards
             .filter { it.keyHash != card.keyHash }
@@ -311,7 +424,34 @@ private fun ChoiceQuizContent(
     }
     var pickedIndex by remember(card.keyHash) { mutableStateOf<Int?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LaunchedEffect(card.keyHash) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.A, Key.One -> { if (pickedIndex == null && options.isNotEmpty()) pickedIndex = 0; true }
+                    Key.B, Key.Two -> { if (pickedIndex == null && options.size > 1) pickedIndex = 1; true }
+                    Key.C, Key.Three -> { if (pickedIndex == null && options.size > 2) pickedIndex = 2; true }
+                    Key.D, Key.Four -> { if (pickedIndex == null && options.size > 3) pickedIndex = 3; true }
+                    Key.Spacebar, Key.Enter -> {
+                        pickedIndex?.let { idx ->
+                            onRate(if (options[idx].second) ReviewRating.GOOD else ReviewRating.AGAIN)
+                        }
+                        true
+                    }
+                    Key.R -> { onSpeak(card.word); true }
+                    else -> false
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -321,10 +461,11 @@ private fun ChoiceQuizContent(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 36.sp, fontWeight = FontWeight.Bold))
-            if (card.phonetic.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                BasicText("${card.phonetic}  🔊", style = TextStyle(color = t.muted, fontSize = 14.sp))
-            }
+            Spacer(Modifier.height(6.dp))
+            BasicText(
+                text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
+                style = TextStyle(color = t.muted, fontSize = 14.sp)
+            )
         }
 
         options.forEachIndexed { idx, (label, isCorrect) ->
@@ -365,13 +506,9 @@ private fun ChoiceQuizContent(
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center
             ) {
-                BasicText(
-                    if (wasCorrect) "回答正确 · 下一词 →" else "已记入错词 · 下一词 →",
-                    style = TextStyle(color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                )
+                BasicText("下一词 →", style = TextStyle(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
             }
         }
-        Spacer(Modifier.height(74.dp))
     }
 }
 
@@ -385,7 +522,7 @@ private fun SpellingContent(
     var input by remember(card.keyHash) { mutableStateOf("") }
     var result by remember(card.keyHash) { mutableStateOf<SpellingResult?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -393,11 +530,12 @@ private fun SpellingContent(
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            BasicText("根据释义拼写单词", style = TextStyle(color = t.muted, fontSize = 12.5.sp))
             BasicText(card.explanation.ifBlank { card.coreMeanings.joinToString("；") }, style = TextStyle(color = t.ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp))
-            if (card.phonetic.isNotBlank()) {
-                BasicText("${card.phonetic}  🔊", style = TextStyle(color = t.accent, fontSize = 13.5.sp), modifier = Modifier.clickable { onSpeak(card.word) })
-            }
+            BasicText(
+                text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
+                style = TextStyle(color = t.accent, fontSize = 13.5.sp),
+                modifier = Modifier.clickable { onSpeak(card.word) }
+            )
         }
 
         Box(
@@ -416,7 +554,7 @@ private fun SpellingContent(
                 keyboardActions = KeyboardActions(onDone = { result = SpellingEvaluator.evaluate(input, card.word) }),
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
-                    if (input.isEmpty()) BasicText("在此输入英文拼写...", style = TextStyle(color = t.muted, fontSize = 17.sp))
+                    if (input.isEmpty()) BasicText("输入拼写", style = TextStyle(color = t.muted, fontSize = 17.sp))
                     inner()
                 }
             )
@@ -433,28 +571,27 @@ private fun SpellingContent(
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center
             ) {
-                BasicText("校验拼写", style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                BasicText("校验", style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
             }
         } else {
             val (msg, col, rating) = when (currentResult) {
-                SpellingResult.EXACT -> Triple("拼写完全正确：${card.word}", t.good, ReviewRating.GOOD)
-                SpellingResult.CLOSE -> Triple("接近正确！标准拼写：${card.word}", t.hard, ReviewRating.HARD)
-                SpellingResult.WRONG -> Triple("拼写有误，正确为：${card.word}", t.again, ReviewRating.AGAIN)
+                SpellingResult.EXACT -> Triple(card.word, t.good, ReviewRating.GOOD)
+                SpellingResult.CLOSE -> Triple("接近 · ${card.word}", t.hard, ReviewRating.HARD)
+                SpellingResult.WRONG -> Triple(card.word, t.again, ReviewRating.AGAIN)
             }
             Column(
                 modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(16.dp), useTonalFill = true).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                BasicText(msg, style = TextStyle(color = col, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                BasicText(msg, style = TextStyle(color = col, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                 Box(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(col).clickable { onRate(rating) }.padding(vertical = 11.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText("继续下一词 →", style = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText("下一词 →", style = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
                 }
             }
         }
-        Spacer(Modifier.height(74.dp))
     }
 }
 

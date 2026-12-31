@@ -64,8 +64,8 @@ interface VocabDao {
     @Query("SELECT * FROM word_progress")
     fun observeAllProgress(): Flow<List<WordProgressEntity>>
 
-    @Query("SELECT * FROM review_logs ORDER BY reviewedAtMs DESC LIMIT 200")
-    fun observeRecentLogs(): Flow<List<ReviewLogEntity>>
+    @Query("SELECT * FROM review_logs WHERE reviewedAtMs >= :sinceMs ORDER BY reviewedAtMs ASC")
+    fun observeLogsSince(sinceMs: Long): Flow<List<ReviewLogEntity>>
 
     @Query("SELECT COUNT(*) FROM word_cards")
     suspend fun countCards(): Int
@@ -82,8 +82,17 @@ interface VocabDao {
     @Insert
     suspend fun insertLog(log: ReviewLogEntity)
 
-    @Query("SELECT * FROM word_cards WHERE bookId = :bookId")
-    suspend fun getCardsByBook(bookId: String): List<WordCardEntity>
+    @Query("DELETE FROM word_cards WHERE bookId = :bookId")
+    suspend fun deleteCardsByBook(bookId: String)
+
+    @Query("DELETE FROM word_books WHERE id = :bookId")
+    suspend fun deleteBook(bookId: String)
+
+    @Query("DELETE FROM word_progress")
+    suspend fun clearAllProgress()
+
+    @Query("DELETE FROM review_logs")
+    suspend fun clearAllLogs()
 }
 
 @Database(
@@ -93,7 +102,7 @@ interface VocabDao {
         WordProgressEntity::class,
         ReviewLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class VocabDatabase : RoomDatabase() {

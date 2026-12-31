@@ -1,6 +1,7 @@
 package com.xiaoxin.cike.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,8 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,20 +34,33 @@ import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.components.PaceSparklineCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.vocabSurface
+import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(
     books: List<WordBookSummary>,
+    activeBookId: String?,
     dueCount: Int,
     masteredCount: Int,
-    streakDays: Int,
-    onStartStudy: () -> Unit,
-    onImportXxt: () -> Unit,
+    todayReviews: Int,
+    last7DaysPace: List<Float>,
+    dailyGoal: Int,
+    onSelectBook: (String) -> Unit,
+    onStartBookStudy: (String) -> Unit,
+    onDeleteBook: (String) -> Unit,
+    onImportBook: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
-    var filterIndex by remember { mutableIntStateOf(1) }
-    val filters = listOf("全部", "待复习", "新词")
+    val activeBook = books.firstOrNull { it.id == activeBookId } ?: books.firstOrNull()
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingDeleteId) {
+        if (pendingDeleteId != null) {
+            delay(3000L)
+            pendingDeleteId = null
+        }
+    }
 
     Column(
         modifier = modifier
@@ -54,116 +69,162 @@ fun HomeScreen(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header + FlClash-style Offline Ready status pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                BasicText(
-                    text = "词刻",
-                    style = TextStyle(color = t.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                )
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(t.accentTonal)
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    BasicText(
-                        text = "● 纯本地离线就绪",
-                        style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                    )
-                }
-            }
-
+            BasicText(
+                text = "词刻",
+                style = TextStyle(color = t.ink, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            )
             Box(
                 modifier = Modifier
-                    .vocabSurface(shape = RoundedCornerShape(14.dp))
-                    .clickable { onImportXxt() }
-                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                    .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
+                    .clickable { onImportBook() }
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 BasicText(
-                    text = "导入 .xxt",
-                    style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    text = "+ 导入词书",
+                    style = TextStyle(color = t.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 )
             }
         }
 
-        // Segmented capsule filter
+        PaceSparklineCard(
+            title = "近 7 日复习",
+            primaryMetric = "$todayReviews / $dailyGoal",
+            subtitle = "待复习 $dueCount",
+            points = if (last7DaysPace.any { it > 0f }) last7DaysPace else List(7) { 0f }
+        )
+
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            filters.forEachIndexed { idx, label ->
-                val selected = idx == filterIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) t.surface else Color.Transparent)
-                        .clickable { filterIndex = idx }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+            MetricTile("待复习", "$dueCount", Modifier.weight(1f))
+            MetricTile("已掌握", "$masteredCount", Modifier.weight(1f))
+        }
+
+        if (activeBook != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(t.accent)
+                    .clickable { onStartBookStudy(activeBook.id) }
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
                     BasicText(
-                        text = label,
-                        style = TextStyle(
-                            color = if (selected) t.accent else t.muted,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        )
+                        text = activeBook.title,
+                        style = TextStyle(color = t.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     )
+                    BasicText(
+                        text = "${activeBook.dueCount} 待复习 · 共 ${activeBook.totalCount} 词",
+                        style = TextStyle(color = t.onAccent.copy(alpha = 0.85f), fontSize = 12.5.sp, fontFeatureSettings = "tnum")
+                    )
+                }
+                BasicText(
+                    text = "开始 →",
+                    style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+
+        if (books.isNotEmpty()) {
+            BasicText(
+                text = "词书",
+                style = TextStyle(color = t.muted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                books.forEach { book ->
+                    val selected = book.id == activeBook?.id
+                    val armed = pendingDeleteId == book.id
+                    val ratio = if (book.totalCount > 0) book.masteredCount.toFloat() / book.totalCount else 0f
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .vocabSurface(useTonalFill = selected)
+                            .border(
+                                width = if (selected) 1.25.dp else 0.dp,
+                                color = if (selected) t.accent.copy(alpha = 0.7f) else Color.Transparent,
+                                shape = RoundedCornerShape(t.cardRadius)
+                            )
+                            .clickable {
+                                onSelectBook(book.id)
+                                onStartBookStudy(book.id)
+                            }
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText(
+                                text = book.title,
+                                style = TextStyle(color = t.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                BasicText(
+                                    text = "${book.masteredCount} / ${book.totalCount}",
+                                    style = TextStyle(color = t.muted, fontSize = 12.5.sp, fontFeatureSettings = "tnum")
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (armed) t.again.copy(alpha = 0.18f) else t.surfaceTonal)
+                                        .clickable {
+                                            if (armed) {
+                                                pendingDeleteId = null
+                                                onDeleteBook(book.id)
+                                            } else {
+                                                pendingDeleteId = book.id
+                                            }
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    BasicText(
+                                        text = if (armed) "删除" else "×",
+                                        style = TextStyle(
+                                            color = if (armed) t.again else t.muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(t.border)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(ratio.coerceIn(0f, 1f))
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(t.accent)
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Smooth area sparkline card
-        PaceSparklineCard(
-            title = "每日复习速率",
-            primaryMetric = "84 词/时",
-            subtitle = "连续 $streakDays 天",
-            points = listOf(18f, 36f, 29f, 52f, 44f, 76f, 68f, 84f)
-        )
-
-        // 2x2 Bento Metric Grid
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricTile("待复习", "$dueCount 词", Modifier.weight(1f))
-            MetricTile("已掌握", "$masteredCount 词", Modifier.weight(1f))
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            MetricTile("留存率", "91%", Modifier.weight(1f))
-            MetricTile("当前词书", books.firstOrNull()?.title ?: "未导入", Modifier.weight(1f))
-        }
-
-        // Start CTA (FlClash rounded-rectangle accent action)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(t.accent)
-                .clickable { onStartStudy() }
-                .padding(vertical = 15.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            BasicText(
-                text = "开始复习 →",
-                style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            )
-        }
-
-        Spacer(Modifier.height(78.dp))
+        Spacer(Modifier.height(86.dp))
     }
 }
 
@@ -175,19 +236,11 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
             .vocabSurface()
             .padding(16.dp)
     ) {
-        BasicText(
-            text = label,
-            style = TextStyle(color = t.muted, fontSize = 12.5.sp)
-        )
-        Spacer(Modifier.height(6.dp))
+        BasicText(text = label, style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+        Spacer(Modifier.height(4.dp))
         BasicText(
             text = value,
-            style = TextStyle(
-                color = t.ink,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                fontFeatureSettings = "tnum"
-            )
+            style = TextStyle(color = t.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
         )
     }
 }

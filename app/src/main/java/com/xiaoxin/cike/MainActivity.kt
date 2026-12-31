@@ -1,18 +1,29 @@
 package com.xiaoxin.cike
 
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,101 +31,170 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import com.xiaoxin.cike.domain.audio.TtsSpeaker
 import com.xiaoxin.cike.ui.CikeViewModel
 import com.xiaoxin.cike.ui.components.AppTab
 import com.xiaoxin.cike.ui.components.FloatingPillNav
-import com.xiaoxin.cike.ui.screens.AppearanceScreen
 import com.xiaoxin.cike.ui.screens.HomeScreen
+import com.xiaoxin.cike.ui.screens.SettingsScreen
 import com.xiaoxin.cike.ui.screens.StudyScreen
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.VocabTheme
-import java.util.Locale
+import com.xiaoxin.cike.ui.theme.vocabBackdrop
+import com.xiaoxin.cike.ui.theme.vocabSurface
 
 class MainActivity : ComponentActivity() {
-    private var tts: TextToSpeech? = null
+    private val vm: CikeViewModel by viewModels()
+    private lateinit var speaker: TtsSpeaker
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) tts?.language = Locale.US
-        }
+        speaker = TtsSpeaker(this)
 
         setContent {
-            val vm: CikeViewModel = viewModel()
-            val theme by vm.themeConfig.collectAsState()
+            val config by vm.appConfig.collectAsState()
             val state by vm.uiState.collectAsState()
             var activeTab by remember { mutableStateOf(AppTab.HOME) }
+            var inStudySession by remember { mutableStateOf(false) }
 
             val importLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
                 if (uri != null) {
-                    val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    val text = runCatching {
+                        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
                     if (!text.isNullOrBlank()) {
-                        vm.importXxtText(text) { activeTab = AppTab.STUDY }
+                        vm.importWordbookText(text) { activeTab = AppTab.HOME }
                     }
                 }
             }
 
             VocabTheme(
-                palette = theme.palette,
-                material = theme.material,
-                mode = theme.mode
+                palette = config.palette,
+                material = config.material,
+                mode = config.mode
             ) {
                 val t = LocalVocabTokens.current
+                val view = LocalView.current
+                SideEffect {
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !t.isDark
+                    controller.isAppearanceLightNavigationBars = !t.isDark
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(t.canvas)
+                        .vocabBackdrop()
                         .statusBarsPadding()
                 ) {
-                    when (activeTab) {
-                        AppTab.HOME -> HomeScreen(
-                            books = state.books,
-                            dueCount = state.dueCount,
-                            masteredCount = state.masteredCount,
-                            streakDays = (state.totalReviewsToday / 5).coerceAtLeast(1),
-                            onStartStudy = { activeTab = AppTab.STUDY },
-                            onImportXxt = { importLauncher.launch(arrayOf("*/*")) }
-                        )
-                        AppTab.STUDY -> StudyScreen(
-                            card = state.allCards.getOrNull(state.currentIndex),
-                            allCards = state.allCards,
-                            progressIndex = (state.currentIndex + 1).coerceAtMost(state.allCards.size),
-                            totalCount = state.allCards.size,
+                    if (inStudySession) {
+                        val bookTitle = state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "复习"
+                        StudyScreen(
+                            bookTitle = bookTitle,
+                            card = state.activeBookCards.getOrNull(state.currentIndex),
+                            allCards = state.activeBookCards,
+                            progressIndex = (state.currentIndex + 1).coerceAtMost(state.activeBookCards.size),
+                            totalCount = state.activeBookCards.size,
+                            autoSpeak = config.autoSpeak,
+                            onBack = { inStudySession = false },
                             onRate = { vm.rateCurrentCard(it) },
-                            onSpeak = { word ->
-                                tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, "cike_tts")
-                            }
+                            onSpeak = { speaker.speak(it) }
                         )
-                        AppTab.APPEARANCE -> AppearanceScreen(
-                            palette = theme.palette,
-                            material = theme.material,
-                            mode = theme.mode,
-                            onPaletteChange = { vm.setPalette(it) },
-                            onMaterialChange = { vm.setMaterial(it) },
-                            onModeChange = { vm.setMode(it) }
+                    } else {
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                                (slideInHorizontally { dir * it / 4 } + fadeIn())
+                                    .togetherWith(slideOutHorizontally { -dir * it / 4 } + fadeOut())
+                            },
+                            label = "tab-transition"
+                        ) { tab ->
+                            when (tab) {
+                                AppTab.HOME -> HomeScreen(
+                                    books = state.books,
+                                    activeBookId = state.activeBookId,
+                                    dueCount = state.dueCount,
+                                    masteredCount = state.masteredCount,
+                                    todayReviews = state.todayReviews,
+                                    last7DaysPace = state.last7DaysPace,
+                                    dailyGoal = config.dailyGoal,
+                                    onSelectBook = { vm.selectBook(it) },
+                                    onStartBookStudy = { bookId ->
+                                        vm.selectBook(bookId)
+                                        inStudySession = true
+                                    },
+                                    onDeleteBook = { vm.deleteBook(it) },
+                                    onImportBook = { importLauncher.launch(arrayOf("*/*")) }
+                                )
+                                AppTab.SETTINGS -> SettingsScreen(
+                                    palette = config.palette,
+                                    material = config.material,
+                                    mode = config.mode,
+                                    dailyGoal = config.dailyGoal,
+                                    autoSpeak = config.autoSpeak,
+                                    onPaletteChange = { vm.setPalette(it) },
+                                    onMaterialChange = { vm.setMaterial(it) },
+                                    onModeChange = { vm.setMode(it) },
+                                    onDailyGoalChange = { vm.setDailyGoal(it) },
+                                    onAutoSpeakChange = { vm.setAutoSpeak(it) },
+                                    onImportBook = { importLauncher.launch(arrayOf("*/*")) },
+                                    onResetProgress = { vm.resetProgress() }
+                                )
+                            }
+                        }
+
+                        FloatingPillNav(
+                            activeTab = activeTab,
+                            onSelect = { activeTab = it },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 14.dp)
                         )
                     }
 
-                    FloatingPillNav(
-                        activeTab = activeTab,
-                        onSelect = { activeTab = it },
+                    // Minimal top toast banner for import/delete/reset feedback
+                    AnimatedVisibility(
+                        visible = state.bannerMessage != null,
+                        enter = slideInVertically { -it } + fadeIn(),
+                        exit = slideOutVertically { -it } + fadeOut(),
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 14.dp)
-                    )
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
+                                .padding(horizontal = 18.dp, vertical = 9.dp)
+                        ) {
+                            BasicText(
+                                text = state.bannerMessage ?: "",
+                                style = TextStyle(color = t.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
+    override fun onStop() {
+        vm.flushPendingIconSwitch()
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        tts?.shutdown()
+        speaker.release()
         super.onDestroy()
     }
 }

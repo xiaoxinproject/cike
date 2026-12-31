@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 
 /**
- * Synchronously switches the Android launcher icon to match the selected AppThemePalette
- * using <activity-alias> entries declared in AndroidManifest.xml.
+ * Crash-safe dynamic launcher icon switcher.
+ * Always enables the target alias BEFORE disabling others so Android never sees 0 launcher entries.
  */
 object AppIconManager {
     private val aliasMap = mapOf(
@@ -18,22 +18,37 @@ object AppIconManager {
         AppThemePalette.ROSE to "com.xiaoxin.cike.LauncherRose"
     )
 
+    @Synchronized
     fun switchIcon(context: Context, target: AppThemePalette) {
-        val pm = context.packageManager
-        val pkg = context.packageName
-        aliasMap.forEach { (palette, className) ->
-            val component = ComponentName(pkg, className)
-            val desiredState = if (palette == target) {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            }
-            if (pm.getComponentEnabledSetting(component) != desiredState) {
+        val pm = context.applicationContext.packageManager
+        val pkg = context.applicationContext.packageName
+        val targetClass = aliasMap[target] ?: return
+
+        // Step 1: Enable target alias first
+        runCatching {
+            val targetComp = ComponentName(pkg, targetClass)
+            if (pm.getComponentEnabledSetting(targetComp) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(
-                    component,
-                    desiredState,
+                    targetComp,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP
                 )
+            }
+        }.onFailure { return }
+
+        // Step 2: Disable all other aliases
+        aliasMap.forEach { (palette, className) ->
+            if (palette != target) {
+                runCatching {
+                    val comp = ComponentName(pkg, className)
+                    if (pm.getComponentEnabledSetting(comp) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                        pm.setComponentEnabledSetting(
+                            comp,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
+                    }
+                }
             }
         }
     }
