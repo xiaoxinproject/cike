@@ -1125,7 +1125,6 @@ private fun HistoryPeekCard(
 }
 
 @Composable
-@Composable
 private fun MandatorySpellingCard(
     card: WordCard,
     onSpeak: (String) -> Unit,
