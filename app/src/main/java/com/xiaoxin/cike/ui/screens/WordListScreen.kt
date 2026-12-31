@@ -39,6 +39,8 @@ import androidx.compose.ui.window.Dialog
 import com.xiaoxin.cike.data.local.ExportFormat
 import com.xiaoxin.cike.data.model.WordCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
+import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 
 @Composable
@@ -221,6 +223,7 @@ fun WordListScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .edgeFadeHorizontal(leftFraction = 0.06f, rightFraction = 0.08f)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -246,7 +249,9 @@ fun WordListScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .edgeFadeVertical(topFraction = 0.03f, bottomFraction = 0.09f),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             items(filtered, key = { it.keyHash }) { card ->

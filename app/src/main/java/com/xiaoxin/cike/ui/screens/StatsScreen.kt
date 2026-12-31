@@ -46,6 +46,7 @@ import com.xiaoxin.cike.domain.study.ExamCrunchReport
 import com.xiaoxin.cike.ui.components.HeatmapCard
 import com.xiaoxin.cike.ui.components.PaceSparklineCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -91,6 +92,7 @@ fun StatsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .edgeFadeVertical(topFraction = 0.025f, bottomFraction = 0.11f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -354,28 +356,38 @@ private fun MemoryCurveCard(masteredCount: Int, dueCount: Int) {
                 val y = padTop + usableH * (1f - level)
                 drawLine(t.border, Offset(0f, y), Offset(w, y), strokeWidth = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
             }
-            val forgetPath = Path(); val fsrsPath = Path(); val fsrsFill = Path(); val steps = 40
+            val steps = 48
+            val forgetPts = ArrayList<Offset>(steps + 1)
+            val fsrsPts = ArrayList<Offset>(steps + 1)
             for (i in 0..steps) {
-                val u = i.toFloat() / steps; val days = u * 30f
-                val rf = (0.16 + 0.84 * exp(-days / 4.8)).toFloat()
-                val base = when {
-                    days < 1f -> 1.0 - 0.14 * days
-                    days < 4f -> 0.96 - 0.05 * (days - 1f)
-                    days < 10f -> 0.97 - 0.024 * (days - 4f)
-                    days < 20f -> 0.98 - 0.013 * (days - 10f)
-                    else -> 0.98 - 0.008 * (days - 20f)
-                }
-                val r = (base * (0.94 + 0.06 * retentionRatio)).toFloat().coerceIn(0.65f, 0.99f)
+                val u = i.toFloat() / steps
+                val days = u * 30f
+                val rf = (0.16 + 0.84 * exp(-days / 5.2)).toFloat().coerceIn(0.16f, 1.0f)
+                val gentleDecay = 0.72 + 0.26 * exp(-days / 26.0)
+                val softWave = 0.03 * kotlin.math.sin(days * 0.36) * exp(-days / 18.0)
+                val r = ((gentleDecay + softWave) * (0.93 + 0.07 * retentionRatio)).toFloat().coerceIn(0.68f, 0.98f)
                 val x = u * w
-                val yf = padTop + usableH * (1f - rf)
-                val yr = padTop + usableH * (1f - r)
-                if (i == 0) {
-                    forgetPath.moveTo(x, yf); fsrsPath.moveTo(x, yr); fsrsFill.moveTo(x, h - padBottom); fsrsFill.lineTo(x, yr)
-                } else {
-                    forgetPath.lineTo(x, yf); fsrsPath.lineTo(x, yr); fsrsFill.lineTo(x, yr)
+                forgetPts.add(Offset(x, padTop + usableH * (1f - rf)))
+                fsrsPts.add(Offset(x, padTop + usableH * (1f - r)))
+            }
+            fun buildSmoothPath(pts: List<Offset>): Path = Path().apply {
+                if (pts.isEmpty()) return@apply
+                moveTo(pts.first().x, pts.first().y)
+                for (i in 0 until pts.lastIndex) {
+                    val p0 = pts[i]
+                    val p1 = pts[i + 1]
+                    val cx = (p0.x + p1.x) / 2f
+                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
                 }
             }
-            fsrsFill.lineTo(w, h - padBottom); fsrsFill.close()
+            val forgetPath = buildSmoothPath(forgetPts)
+            val fsrsPath = buildSmoothPath(fsrsPts)
+            val fsrsFill = Path().apply {
+                addPath(fsrsPath)
+                lineTo(w, h - padBottom)
+                lineTo(0f, h - padBottom)
+                close()
+            }
             val p = drawProgress.value
             drawPath(fsrsFill, Brush.verticalGradient(listOf(t.accent.copy(alpha = 0.22f * p), Color.Transparent), padTop, h))
             val fm = PathMeasure(); fm.setPath(forgetPath, false); val fs = Path(); fm.getSegment(0f, fm.length * p, fs, true)

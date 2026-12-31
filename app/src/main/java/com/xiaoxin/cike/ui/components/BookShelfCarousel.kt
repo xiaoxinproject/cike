@@ -37,7 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -49,6 +52,7 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -137,14 +141,18 @@ fun BookShelfCarousel(
             )
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(216.dp)
+                .edgeFadeHorizontal(leftFraction = 0.10f, rightFraction = 0.10f)
+        ) {
         HorizontalPager(
             state = pagerState,
             pageSize = PageSize.Fixed(152.dp),
             contentPadding = PaddingValues(horizontal = 28.dp),
             pageSpacing = 14.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(216.dp)
+            modifier = Modifier.fillMaxSize()
         ) { page ->
             val book = books[page]
             val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
@@ -169,7 +177,7 @@ fun BookShelfCarousel(
                         val scale = lerp(1f, 0.88f, absOffset.coerceIn(0f, 1f))
                         scaleX = scale
                         scaleY = scale
-                        alpha = lerp(1f, 0.68f, absOffset.coerceIn(0f, 1f))
+                        alpha = lerp(1f, 0.42f, (absOffset / 1.3f).coerceIn(0f, 1f))
                         translationY = absOffset * 12f * density * 0.35f
                         rotationY = (-pageOffset * 11f).coerceIn(-16f, 16f)
                         cameraDistance = 12f * density
@@ -347,6 +355,7 @@ fun BookShelfCarousel(
                 }
             }
         }
+        }
     }
 
     // Compact modal confirmation dialog for book deletion
@@ -356,7 +365,7 @@ fun BookShelfCarousel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .vocabSurface(shape = RoundedCornerShape(24.dp))
+                    .vocabSurface(shape = RoundedCornerShape(24.dp), isModal = true)
                     .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -422,7 +431,7 @@ fun BookShelfCarousel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .vocabSurface(shape = RoundedCornerShape(24.dp))
+                    .vocabSurface(shape = RoundedCornerShape(24.dp), isModal = true)
                     .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {

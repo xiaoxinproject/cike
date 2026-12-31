@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -87,6 +88,7 @@ import com.xiaoxin.cike.domain.study.SessionWordState
 import com.xiaoxin.cike.domain.study.SynonymClusterAnalyzer
 import com.xiaoxin.cike.domain.study.WordStage
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -650,7 +652,7 @@ fun StudyScreen(
             var mn by remember(activeCard.keyHash) { mutableStateOf(activeCard.mnemonic) }
             Dialog(onDismissRequest = { showMnemonicDialog = false }) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(20.dp),
+                    modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp), isModal = true).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     BasicText("助记笔记 · ${activeCard.word}", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
@@ -768,6 +770,7 @@ private fun AdaptiveChoiceCard(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .edgeFadeVertical(topFraction = 0.025f, bottomFraction = 0.06f)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -779,7 +782,16 @@ private fun AdaptiveChoiceCard(
                 .padding(26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            BasicText(card.word, style = TextStyle(color = t.ink, fontSize = (34f * fontScale).sp, fontWeight = FontWeight.Bold))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 128.dp)
+                    .edgeFadeVertical(topFraction = 0.10f, bottomFraction = 0.10f)
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(card.word, style = TextStyle(color = t.ink, fontSize = (34f * fontScale).sp, fontWeight = FontWeight.Bold, lineHeight = (40f * fontScale).sp))
+            }
             Spacer(Modifier.height(6.dp))
             BasicText(
                 text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
@@ -916,7 +928,16 @@ private fun AdaptiveRecognitionCard(
                 style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
             )
             Spacer(Modifier.height(14.dp))
-            BasicText(card.word, style = TextStyle(color = t.ink, fontSize = (38f * fontScale).sp, fontWeight = FontWeight.Bold))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 140.dp)
+                    .edgeFadeVertical(topFraction = 0.10f, bottomFraction = 0.10f)
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(card.word, style = TextStyle(color = t.ink, fontSize = (38f * fontScale).sp, fontWeight = FontWeight.Bold, lineHeight = (44f * fontScale).sp))
+            }
             Spacer(Modifier.height(8.dp))
             BasicText(
                 text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
@@ -1103,13 +1124,7 @@ private fun HistoryPeekCard(
     }
 }
 
-private enum class SpellingHintMode(val label: String) {
-    SEQUENTIAL("逐字"),
-    VOWELS("元音"),
-    CONSONANTS("辅音"),
-    ENDS("首尾")
-}
-
+@Composable
 @Composable
 private fun MandatorySpellingCard(
     card: WordCard,
@@ -1123,19 +1138,7 @@ private fun MandatorySpellingCard(
     val targetWord = card.word.trim()
     var input by remember(card.keyHash) { mutableStateOf("") }
     var feedback by remember(card.keyHash) { mutableStateOf<Boolean?>(null) }
-    var hintCount by remember(card.keyHash) { mutableIntStateOf(0) }
-    var hintMode by remember(card.keyHash) { mutableStateOf(SpellingHintMode.SEQUENTIAL) }
-    val vowels = remember { setOf('a', 'e', 'i', 'o', 'u') }
-
-    fun isHinted(idx: Int, ch: Char): Boolean {
-        val lower = ch.lowercaseChar()
-        return when (hintMode) {
-            SpellingHintMode.SEQUENTIAL -> idx < hintCount
-            SpellingHintMode.VOWELS -> lower in vowels
-            SpellingHintMode.CONSONANTS -> lower.isLetter() && lower !in vowels
-            SpellingHintMode.ENDS -> targetWord.isNotEmpty() && (idx == 0 || idx == targetWord.lastIndex)
-        }
-    }
+    var hintRevealed by remember(card.keyHash) { mutableStateOf(false) }
 
     LaunchedEffect(card.keyHash) {
         runCatching { focusRequester.requestFocus() }
@@ -1165,57 +1168,29 @@ private fun MandatorySpellingCard(
                 .fillMaxWidth()
                 .vocabSurface(shape = RoundedCornerShape(24.dp))
                 .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             BasicText("拼写巩固", style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
-            BasicText(
-                text = card.explanation.ifBlank { card.coreMeanings.joinToString("；") },
-                style = TextStyle(color = t.ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
-            )
-            BasicText(
-                text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
-                style = TextStyle(color = t.accent, fontSize = 13.5.sp),
-                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(targetWord) }
-            )
-        }
-
-        // Progressive letter-slot display
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
-        ) {
-            targetWord.forEachIndexed { idx, ch ->
-                val typed = input.getOrNull(idx)
-                val hinted = isHinted(idx, ch)
-                val shown = when {
-                    typed != null -> typed.toString()
-                    hinted -> ch.toString()
-                    else -> ""
-                }
-                val slotBorder = when {
-                    feedback == true -> t.good
-                    feedback == false && typed != null && !typed.equals(ch, ignoreCase = true) -> t.again
-                    typed != null -> t.accent
-                    else -> t.border
-                }
-                Box(
-                    modifier = Modifier
-                        .width(22.dp)
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (hinted && typed == null) t.accentTonal else t.surface)
-                        .border(1.dp, slotBorder, RoundedCornerShape(6.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText(
-                        text = shown,
-                        style = TextStyle(
-                            color = if (hinted && typed == null) t.accent else t.ink,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 160.dp)
+                    .edgeFadeVertical(topFraction = 0.08f, bottomFraction = 0.08f)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                BasicText(
+                    text = card.explanation.ifBlank { card.coreMeanings.joinToString("；") },
+                    style = TextStyle(color = t.ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
+                )
+            }
+            if (hintRevealed) {
+                BasicText(
+                    text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊 点击重播读音",
+                    style = TextStyle(color = t.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                    modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        onSpeak(targetWord)
+                    }
+                )
             }
         }
 
@@ -1223,12 +1198,12 @@ private fun MandatorySpellingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .vocabSurface(shape = RoundedCornerShape(16.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             BasicTextField(
                 value = input,
                 onValueChange = {
-                    input = it.take(targetWord.length + 4)
+                    input = it
                     if (feedback == false) feedback = null
                 },
                 singleLine = true,
@@ -1239,61 +1214,32 @@ private fun MandatorySpellingCard(
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 decorationBox = { inner ->
-                    if (input.isEmpty()) BasicText("输入拼写（${targetWord.length} 字母）", style = TextStyle(color = t.muted, fontSize = 15.sp))
+                    if (input.isEmpty()) BasicText("输入拼写", style = TextStyle(color = t.muted, fontSize = 15.sp))
                     inner()
                 }
             )
         }
 
         if (feedback == false) {
-            BasicText("再试一次，可点「提示 +1」揭开字母", style = TextStyle(color = t.again, fontSize = 13.sp, fontWeight = FontWeight.Medium))
+            BasicText("再试一次，可点「提示」查看音标并听读音", style = TextStyle(color = t.again, fontSize = 13.sp, fontWeight = FontWeight.Medium))
         } else if (feedback == true) {
-            BasicText("正确", style = TextStyle(color = t.good, fontSize = 14.sp, fontWeight = FontWeight.Bold))
+            BasicText("正确 · $targetWord", style = TextStyle(color = t.good, fontSize = 14.sp, fontWeight = FontWeight.Bold))
         }
 
         if (feedback != true) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BasicText("提示策略", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
-                SpellingHintMode.entries.forEach { mode ->
-                    val sel = hintMode == mode
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (sel) t.accentTonal else t.surfaceTonal)
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                hintMode = mode
-                                if (mode == SpellingHintMode.SEQUENTIAL && hintCount == 0) {
-                                    hintCount = 1.coerceAtMost(targetWord.length)
-                                }
-                            }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        BasicText(
-                            mode.label,
-                            style = TextStyle(color = if (sel) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
                         .background(t.surfaceTonal)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            hintMode = SpellingHintMode.SEQUENTIAL
-                            hintCount = (hintCount + 1).coerceAtMost(targetWord.length)
+                            hintRevealed = true
+                            onSpeak(targetWord)
                         }
                         .padding(horizontal = 18.dp, vertical = 13.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText("提示 +1", style = TextStyle(color = t.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText("提示 · 读音", style = TextStyle(color = t.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
                 }
                 Box(
                     modifier = Modifier
@@ -1465,7 +1411,7 @@ private fun RoundSummaryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .vocabSurface(shape = RoundedCornerShape(26.dp))
+                    .vocabSurface(shape = RoundedCornerShape(26.dp), isModal = true)
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {

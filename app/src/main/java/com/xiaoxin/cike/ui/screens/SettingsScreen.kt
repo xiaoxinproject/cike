@@ -56,6 +56,7 @@ import com.xiaoxin.cike.ui.theme.AppMaterialStyle
 import com.xiaoxin.cike.ui.theme.AppThemePalette
 import com.xiaoxin.cike.ui.theme.ThemeMode
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -124,6 +125,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .edgeFadeVertical(topFraction = 0.025f, bottomFraction = 0.11f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)

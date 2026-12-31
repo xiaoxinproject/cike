@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.components.BookShelfCarousel
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 
 @Composable
@@ -74,6 +75,7 @@ fun HomeScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .edgeFadeVertical(topFraction = 0.025f, bottomFraction = 0.11f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)

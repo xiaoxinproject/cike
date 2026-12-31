@@ -268,28 +268,87 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun seedStarterBooksIfEmpty() {
-        if (dao.countCards() > 0) return
+        val existingBookIds = dao.getAllBooksOnce().map { it.id }.toSet()
+        suspend fun ensureBook(id: String, title: String, cards: List<WordCard>) {
+            if (id in existingBookIds) return
+            dao.upsertBook(WordBookEntity(id, title, ""))
+            dao.upsertCards(cards.map { it.toEntity(id) })
+        }
 
         val coreId = "starter_core"
-        dao.upsertBook(WordBookEntity(coreId, "核心高频词", ""))
-        dao.upsertCards(
+        ensureBook(
+            coreId,
+            "核心高频词",
             listOf(
                 WordCard(XxtParser.stableKeyHash("serendipity", "List 1", coreId), "serendipity", "/ˌser.ənˈdɪp.ə.ti/", listOf("缘分", "意外之喜"), "n. 缘分；意外发现珍奇事物的机缘", "Finding this quiet library was pure serendipity.", "找到这座安静的图书馆真是意外之喜。", "seren + dip + ity", "List 1", listOf("高频", "雅思")),
                 WordCard(XxtParser.stableKeyHash("resilient", "List 1", coreId), "resilient", "/rɪˈzɪl.jənt/", listOf("有韧性的", "能迅速恢复的"), "adj. 有弹性的；能迅速恢复适应的", "Materials with high strength are more resilient.", "高强度材料更具韧性。", "re(再) + sili(跳) → 弹回来", "List 1", listOf("高频", "考研")),
                 WordCard(XxtParser.stableKeyHash("pragmatic", "List 1", coreId), "pragmatic", "/præɡˈmæt.ɪk/", listOf("务实的", "实用的"), "adj. 务实的；讲究实际的", "We took a pragmatic approach to the design.", "我们在设计上采取了务实的方法。", "pragm(行动) → 重实际行动", "List 1", listOf("四六级", "考研")),
                 WordCard(XxtParser.stableKeyHash("ephemeral", "List 1", coreId), "ephemeral", "/ɪˈfem.ər.əl/", listOf("短暂的", "转瞬即逝的"), "adj. 短暂的；瞬息的", "Morning mist over the lake is ephemeral.", "湖面的晨雾转瞬即逝。", "epi + hemer(一天) → 朝生暮死", "List 1", listOf("雅思", "高频"))
-            ).map { it.toEntity(coreId) }
+            )
         )
 
         val writingId = "starter_writing"
-        dao.upsertBook(WordBookEntity(writingId, "写作进阶词", ""))
-        dao.upsertCards(
+        ensureBook(
+            writingId,
+            "写作进阶词",
             listOf(
                 WordCard(XxtParser.stableKeyHash("coherent", "Unit 1", writingId), "coherent", "/koʊˈhɪr.ənt/", listOf("连贯的", "有条理的"), "adj. 连贯的；逻辑一致的", "She presented a clear and coherent plan.", "她提出了一个清晰连贯的方案。", "co(共同) + her(粘) → 连在一起", "Unit 1", listOf("六级", "写作")),
                 WordCard(XxtParser.stableKeyHash("substantiate", "Unit 1", writingId), "substantiate", "/səbˈstæn.ʃi.eɪt/", listOf("证实", "证明"), "v. 证实；提供证据支持", "Please substantiate your argument with data.", "请用数据证实你的论点。", "sub + stant(站立) → 让观点站住脚", "Unit 1", listOf("考研", "写作")),
                 WordCard(XxtParser.stableKeyHash("mitigate", "Unit 1", writingId), "mitigate", "/ˈmɪt.ɪ.ɡeɪt/", listOf("缓解", "减轻"), "v. 减轻；缓和负面影响", "New policies aim to mitigate urban traffic.", "新政策旨在缓解城市交通拥堵。", "mit(温和) + ig + ate → 使缓和", "Unit 1", listOf("雅思", "写作")),
                 WordCard(XxtParser.stableKeyHash("concise", "Unit 1", writingId), "concise", "/kənˈsaɪs/", listOf("简洁的", "简明的"), "adj. 简洁的；言简意赅的", "Keep the summary concise and direct.", "保持摘要简洁直接。", "con + cise(切) → 切掉多余部分", "Unit 1", listOf("写作", "高频"))
-            ).map { it.toEntity(writingId) }
+            )
+        )
+
+        val ieltsId = "starter_ielts"
+        ensureBook(
+            ieltsId,
+            "雅思核心词汇",
+            listOf(
+                WordCard(XxtParser.stableKeyHash("ubiquitous", "List 1", ieltsId), "ubiquitous", "/juːˈbɪk.wɪ.təs/", listOf("无处不在的", "普遍存在的"), "adj. 无处不在的；到处都有的", "Smartphones have become ubiquitous in daily life.", "智能手机在日常生活中已经无处不在。", "ubique(到处) + ous", "List 1", listOf("雅思", "阅读")),
+                WordCard(XxtParser.stableKeyHash("alleviate", "List 1", ieltsId), "alleviate", "/əˈliː.vi.eɪt/", listOf("减轻", "缓解"), "v. 减轻痛苦或压力", "Parks help alleviate stress in crowded cities.", "公园有助于缓解拥挤城市的压力。", "ad + levi(轻) + ate → 使变轻", "List 1", listOf("雅思", "同义替换")),
+                WordCard(XxtParser.stableKeyHash("sustainable", "List 1", ieltsId), "sustainable", "/səˈsteɪ.nə.bəl/", listOf("可持续的", "环保的"), "adj. 能够长期维持的；可持续发展的", "Solar energy is a sustainable power source.", "太阳能是一种可持续的能源。", "sus + tain(保持) + able", "List 1", listOf("雅思", "环境")),
+                WordCard(XxtParser.stableKeyHash("nuance", "List 1", ieltsId), "nuance", "/ˈnuː.ɑːns/", listOf("细微差别", "微妙之处"), "n. 含义、语气或色彩上的细微差别", "Good translators capture every nuance of the text.", "优秀的译者能捕捉文本的每一处细微差别。", "nu(云) → 如云层般细腻的渐变", "List 1", listOf("雅思", "写作")),
+                WordCard(XxtParser.stableKeyHash("deteriorate", "List 1", ieltsId), "deteriorate", "/dɪˈtɪr.i.ə.reɪt/", listOf("恶化", "变坏"), "v. 情况或质量逐渐变差", "Air quality may deteriorate during dry winters.", "干燥的冬季空气质量可能会恶化。", "deterior(更差) + ate", "List 1", listOf("雅思", "高频"))
+            )
+        )
+
+        val cetId = "starter_cet"
+        ensureBook(
+            cetId,
+            "四六级高频词",
+            listOf(
+                WordCard(XxtParser.stableKeyHash("ambiguous", "Unit 1", cetId), "ambiguous", "/æmˈbɪɡ.ju.əs/", listOf("模棱两可的", "含糊的"), "adj. 有歧义的；意思不明确的", "The instructions were somewhat ambiguous.", "说明文字有些含糊不清。", "ambi(两边) + ig(驱赶) → 两边都能说通", "Unit 1", listOf("四六级", "阅读")),
+                WordCard(XxtParser.stableKeyHash("comprehensive", "Unit 1", cetId), "comprehensive", "/ˌkɑːm.prɪˈhen.sɪv/", listOf("全面的", "综合的"), "adj. 内容详尽而全面的", "The book offers a comprehensive guide to grammar.", "这本书提供了一份全面的语法指南。", "com + prehens(抓住) + ive → 全抓住", "Unit 1", listOf("四六级", "高频")),
+                WordCard(XxtParser.stableKeyHash("inevitable", "Unit 1", cetId), "inevitable", "/ɪnˈev.ɪ.tə.bəl/", listOf("不可避免的", "必然的"), "adj. 无法避免或阻止的", "Change is an inevitable part of growing up.", "变化是成长中不可避免的一部分。", "in(不) + evit(躲避) + able", "Unit 1", listOf("四六级", "听力")),
+                WordCard(XxtParser.stableKeyHash("reluctant", "Unit 1", cetId), "reluctant", "/rɪˈlʌk.tənt/", listOf("不情愿的", "勉强的"), "adj. 不愿意的；犹豫的", "He was reluctant to leave his hometown.", "他不情愿离开家乡。", "re(反) + luct(挣扎) + ant", "Unit 1", listOf("四六级", "高频")),
+                WordCard(XxtParser.stableKeyHash("verify", "Unit 1", cetId), "verify", "/ˈver.ə.faɪ/", listOf("核实", "验证"), "v. 证实某事是否真实准确", "Please verify your email before continuing.", "请先验证你的邮箱再继续。", "ver(真实) + ify → 使成真", "Unit 1", listOf("四六级", "实用"))
+            )
+        )
+
+        val kaoyanId = "starter_kaoyan"
+        ensureBook(
+            kaoyanId,
+            "考研阅读核心",
+            listOf(
+                WordCard(XxtParser.stableKeyHash("paradigm", "Part 1", kaoyanId), "paradigm", "/ˈper.ə.daɪm/", listOf("范式", "典范"), "n. 典型模式；思维或研究范式", "This discovery shifted the scientific paradigm.", "这一发现改变了科学研究的范式。", "para(旁) + digm(显示) → 摆在旁边的模板", "Part 1", listOf("考研", "学术")),
+                WordCard(XxtParser.stableKeyHash("skeptical", "Part 1", kaoyanId), "skeptical", "/ˈskep.tɪ.kəl/", listOf("怀疑的", "持保留态度的"), "adj. 对说法持怀疑态度的", "Reviewers remain skeptical about the claim.", "评审人对该说法仍持怀疑态度。", "skept(看/审视) + ical", "Part 1", listOf("考研", "态度题")),
+                WordCard(XxtParser.stableKeyHash("undermine", "Part 1", kaoyanId), "undermine", "/ˌʌn.dərˈmaɪn/", listOf("削弱", "暗中破坏"), "v. 逐渐削弱信任、基础或效果", "Constant delays can undermine team morale.", "持续延误会削弱团队士气。", "under(下面) + mine(挖) → 挖墙脚", "Part 1", listOf("考研", "高频")),
+                WordCard(XxtParser.stableKeyHash("empirical", "Part 1", kaoyanId), "empirical", "/ɪmˈpɪr.ɪ.kəl/", listOf("实证的", "经验主义的"), "adj. 基于观察或实验而非理论的", "We need empirical evidence to support this theory.", "我们需要实证证据来支持这一理论。", "em + pir(尝试/经验) + ical", "Part 1", listOf("考研", "学术")),
+                WordCard(XxtParser.stableKeyHash("plausible", "Part 1", kaoyanId), "plausible", "/ˈplɔː.zə.bəl/", listOf("看似合理的", "可信的"), "adj. 听起来有道理的；说得通的", "That sounds like a plausible explanation.", "这听起来像是一个合理的解释。", "plaus(鼓掌) + ible → 值得鼓掌赞同的", "Part 1", listOf("考研", "阅读"))
+            )
+        )
+
+        val dailyId = "starter_daily"
+        ensureBook(
+            dailyId,
+            "日常地道表达",
+            listOf(
+                WordCard(XxtParser.stableKeyHash("spontaneous", "Day 1", dailyId), "spontaneous", "/spɑːnˈteɪ.ni.əs/", listOf("自发的", "一时兴起的"), "adj. 自然而然发生或临时起意的", "We took a spontaneous weekend trip to the coast.", "我们临时起意去海边度了个周末。", "spont(自愿) + aneous", "Day 1", listOf("口语", "生活")),
+                WordCard(XxtParser.stableKeyHash("cozy", "Day 1", dailyId), "cozy", "/ˈkoʊ.zi/", listOf("舒适的", "温馨惬意的"), "adj. 温暖、舒适且令人放松的", "It feels cozy reading by the window on rainy days.", "雨天坐在窗边看书真惬意。", "发音像'抠着被窝' → 温馨舒适", "Day 1", listOf("口语", "高频")),
+                WordCard(XxtParser.stableKeyHash("versatile", "Day 1", dailyId), "versatile", "/ˈvɝː.sə.təl/", listOf("多才多艺的", "多用途的"), "adj. 能胜任多种任务或用途的", "This canvas bag is simple and versatile.", "这个帆布包简约又百搭。", "vers(转) + atile → 能灵活转换用途", "Day 1", listOf("口语", "实用")),
+                WordCard(XxtParser.stableKeyHash("mindful", "Day 1", dailyId), "mindful", "/ˈmaɪnd.fəl/", listOf("留心的", "专注当下的"), "adj. 意识到并谨慎注意的", "Be mindful of your posture while studying.", "学习时注意保持坐姿。", "mind(心) + ful(满) → 用心的", "Day 1", listOf("口语", "生活")),
+                WordCard(XxtParser.stableKeyHash("unwind", "Day 1", dailyId), "unwind", "/ʌnˈwaɪnd/", listOf("放松", "解乏"), "v. 在忙碌后慢慢松弛下来", "A quiet walk helps me unwind after class.", "下课后安静地散散步能帮我放松下来。", "un(解开) + wind(缠绕) → 松开紧绷的弦", "Day 1", listOf("口语", "日常"))
+            )
         )
     }
 
@@ -414,6 +473,12 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun notifyBanner(message: String) { showBanner(message) }
+
+    fun getSavedGitHubRepo(): String = analyticsPrefs.getString("github_repo", "").orEmpty()
+
+    fun saveGitHubRepo(raw: String) {
+        analyticsPrefs.edit().putString("github_repo", raw.trim()).apply()
+    }
 
     private fun loadCharErrorCounts(): Map<String, Int> {
         val raw = analyticsPrefs.getString("char_errors", "").orEmpty()

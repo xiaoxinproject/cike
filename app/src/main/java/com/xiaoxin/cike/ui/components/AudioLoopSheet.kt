@@ -87,7 +87,7 @@ fun AudioLoopDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .vocabSurface(shape = RoundedCornerShape(26.dp))
+                .vocabSurface(shape = RoundedCornerShape(26.dp), isModal = true)
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally

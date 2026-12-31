@@ -59,6 +59,7 @@ import com.xiaoxin.cike.ui.components.AudioLoopDialog
 import com.xiaoxin.cike.ui.components.CikeSplashOverlay
 import com.xiaoxin.cike.ui.components.FloatingPillNav
 import com.xiaoxin.cike.ui.screens.HomeScreen
+import com.xiaoxin.cike.ui.screens.ImportBookScreen
 import com.xiaoxin.cike.ui.screens.SettingsScreen
 import com.xiaoxin.cike.ui.screens.StatsScreen
 import com.xiaoxin.cike.ui.screens.StudyScreen
@@ -69,7 +70,7 @@ import com.xiaoxin.cike.ui.theme.vocabBackdrop
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
 
-private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK }
+private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK, IMPORT_BOOK }
 
 class MainActivity : ComponentActivity() {
     private val vm: CikeViewModel by viewModels()
@@ -283,7 +284,7 @@ class MainActivity : ComponentActivity() {
                         onOpenWrongBook = { subPage = SubPage.WRONG_BOOK },
                         onOpenStarredBook = { subPage = SubPage.STARRED_BOOK },
                         onOpenAudioLoop = { showAudioLoop = true },
-                        onImportBook = { importLauncher.launch(arrayOf("*/*")) }
+                        onImportBook = { subPage = SubPage.IMPORT_BOOK }
                     )
                 }
 
@@ -300,6 +301,16 @@ class MainActivity : ComponentActivity() {
                     ) {
                         when {
                             inStudySession && !isTabletLandscape -> studyOverlay()
+                            subPage == SubPage.IMPORT_BOOK -> {
+                                ImportBookScreen(
+                                    savedRepoInput = vm.getSavedGitHubRepo(),
+                                    onSaveRepoInput = { vm.saveGitHubRepo(it) },
+                                    onPickLocalFile = { importLauncher.launch(arrayOf("*/*")) },
+                                    onImportRawText = { raw, onDone -> vm.importWordbookText(raw, onDone) },
+                                    onNotify = { vm.notifyBanner(it) },
+                                    onBack = { subPage = SubPage.NONE }
+                                )
+                            }
                             subPage != SubPage.NONE -> {
                                 val (title, list) = when (subPage) {
                                     SubPage.WORD_LIST -> (state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "词表") to state.activeBookCards

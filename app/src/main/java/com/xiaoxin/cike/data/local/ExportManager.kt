@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 enum class ExportFormat(val label: String, val ext: String, val mime: String) {
     CSV("CSV 表格", "csv", "text/csv"),
     TXT("TXT 文本", "txt", "text/plain"),
+    CKE(".cke 词书", "cke", "application/json"),
     XXT(".xxt 题库", "xxt", "application/json")
 }
 
@@ -20,6 +21,7 @@ object ExportManager {
         return when (format) {
             ExportFormat.CSV -> buildCsv(cards)
             ExportFormat.TXT -> buildTxt(title, cards)
+            ExportFormat.CKE -> buildXxt(title, cards)
             ExportFormat.XXT -> buildXxt(title, cards)
         }
     }
