@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -72,10 +79,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordCard
+import com.xiaoxin.cike.domain.study.ActiveStudySnapshot
 import com.xiaoxin.cike.domain.study.ChoiceOptionItem
 import com.xiaoxin.cike.domain.study.ReviewHistoryEntry
 import com.xiaoxin.cike.domain.study.SessionPhase
 import com.xiaoxin.cike.domain.study.SessionWordState
+import com.xiaoxin.cike.domain.study.SynonymClusterAnalyzer
 import com.xiaoxin.cike.domain.study.WordStage
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.vocabSurface
@@ -95,38 +104,75 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun StudyScreen(
+    sessionKey: String,
     bookTitle: String,
     roundCards: List<WordCard>,
     allBookCards: List<WordCard>,
     autoSpeak: Boolean,
+    fontScale: Float = 1.0f,
+    hapticsEnabled: Boolean = true,
+    initialSnapshot: ActiveStudySnapshot? = null,
+    onSnapshotChange: (ActiveStudySnapshot) -> Unit = {},
     onBack: () -> Unit,
     onToggleStar: (cardKeyHash: String, starred: Boolean) -> Unit = { _, _ -> },
-    onRecordOutcome: (cardKeyHash: String, isCorrect: Boolean) -> Unit,
-    onCompleteRound: (roundResults: Map<String, Int>) -> Unit,
+    onUpdateMnemonic: (cardKeyHash: String, mnemonic: String) -> Unit = { _, _ -> },
+    onShareCard: (WordCard) -> Unit = {},
+    onPlaySound: (type: String) -> Unit = {},
+    confusionOpponentMap: Map<String, Set<String>> = emptyMap(),
+    onRecordConfusion: (targetKey: String, wrongOptionKey: String) -> Unit = { _, _ -> },
+    onSpellingCharError: (List<Char>) -> Unit = {},
+    onRecordOutcome: (cardKeyHash: String, isCorrect: Boolean, responseMs: Long) -> Unit,
+    onCompleteRound: (roundResults: Map<String, Int>, durationSec: Int) -> Unit,
     onSpeak: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
     val scope = rememberCoroutineScope()
 
-    val wordStates = remember(roundCards) {
+    val wordStates = remember(sessionKey) {
         mutableStateListOf<SessionWordState>().apply {
-            addAll(roundCards.map { SessionWordState(card = it) })
+            if (initialSnapshot != null && initialSnapshot.wordStates.isNotEmpty()) {
+                addAll(initialSnapshot.wordStates)
+            } else {
+                addAll(roundCards.map { SessionWordState(card = it) })
+            }
         }
     }
-    val queue = remember(roundCards) {
+    val queue = remember(sessionKey) {
         mutableStateListOf<String>().apply {
-            addAll(roundCards.map { it.keyHash })
+            if (initialSnapshot != null && initialSnapshot.wordStates.isNotEmpty()) {
+                addAll(initialSnapshot.queue)
+            } else {
+                addAll(roundCards.map { it.keyHash })
+            }
         }
     }
-    val history = remember(roundCards) { mutableStateListOf<ReviewHistoryEntry>() }
+    val history = remember(sessionKey) {
+        mutableStateListOf<ReviewHistoryEntry>().apply {
+            if (initialSnapshot != null) addAll(initialSnapshot.history)
+        }
+    }
 
-    var phase by remember(roundCards) { mutableStateOf(SessionPhase.LEARNING) }
-    var historyOffset by remember(roundCards) { mutableIntStateOf(0) } // 0 = active card, 1 = prev, 2 = prev-2...
-    var spellingTargets by remember(roundCards) { mutableStateOf<List<WordCard>>(emptyList()) }
-    var spellingIndex by remember(roundCards) { mutableIntStateOf(0) }
-    var spellingAttempts by remember(roundCards) { mutableIntStateOf(0) }
+    var phase by remember(sessionKey) { mutableStateOf(initialSnapshot?.phase ?: SessionPhase.LEARNING) }
+    var historyOffset by remember(sessionKey) { mutableIntStateOf(0) } // 0 = active card, 1 = prev, 2 = prev-2...
+    var spellingTargets by remember(sessionKey) { mutableStateOf(initialSnapshot?.spellingTargets ?: emptyList()) }
+    var spellingIndex by remember(sessionKey) { mutableIntStateOf(initialSnapshot?.spellingIndex ?: 0) }
+    var spellingAttempts by remember(sessionKey) { mutableIntStateOf(initialSnapshot?.spellingAttempts ?: 0) }
+    var turnCounter by remember(sessionKey) { mutableIntStateOf(initialSnapshot?.turnCounter ?: 0) }
+    var cardShownAtMs by remember(sessionKey) { mutableLongStateOf(System.currentTimeMillis()) }
+    var isAdvancing by remember(sessionKey) { mutableStateOf(false) }
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    val sessionStartMs = remember(sessionKey) { initialSnapshot?.startedAtMs ?: System.currentTimeMillis() }
+    var showMnemonicDialog by remember(sessionKey) { mutableStateOf(false) }
+    var choiceKeyTrigger by remember(sessionKey) { mutableIntStateOf(-1) }
+    var spaceKeyTrigger by remember(sessionKey) { mutableIntStateOf(0) }
+    var enterKeyTrigger by remember(sessionKey) { mutableIntStateOf(0) }
+    val rootFocus = remember { FocusRequester() }
+    LaunchedEffect(sessionKey, phase) {
+        if (phase == SessionPhase.LEARNING) runCatching { rootFocus.requestFocus() }
+    }
+
+    val starLookup = allBookCards.associateBy({ it.keyHash }, { it.isStarred })
 
     val currentKey = queue.firstOrNull()
     val currentState = wordStates.firstOrNull { it.card.keyHash == currentKey }
@@ -139,19 +185,48 @@ fun StudyScreen(
         history.getOrNull(history.size - historyOffset)
     } else null
 
-    BackHandler {
-        if (historyOffset > 0) historyOffset = 0 else onBack()
+    fun emitSnapshot() {
+        onSnapshotChange(
+            ActiveStudySnapshot(
+                sessionKey = sessionKey,
+                wordStates = wordStates.toList(),
+                queue = queue.toList(),
+                history = history.toList(),
+                phase = phase,
+                spellingTargets = spellingTargets,
+                spellingIndex = spellingIndex,
+                spellingAttempts = spellingAttempts,
+                turnCounter = turnCounter,
+                startedAtMs = sessionStartMs
+            )
+        )
     }
 
-    LaunchedEffect(currentState?.card?.keyHash, phase, historyOffset, autoSpeak) {
+    fun exitPreservingProgress() {
+        emitSnapshot()
+        onBack()
+    }
+
+    BackHandler {
+        if (historyOffset > 0) historyOffset = 0 else exitPreservingProgress()
+    }
+
+    LaunchedEffect(currentState?.card?.keyHash, turnCounter, phase, historyOffset) {
+        if (historyOffset == 0 && phase == SessionPhase.LEARNING && currentState != null) {
+            cardShownAtMs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(currentState?.card?.keyHash, turnCounter, phase, historyOffset, autoSpeak) {
         if (autoSpeak && historyOffset == 0 && phase == SessionPhase.LEARNING && currentState != null) {
             onSpeak(currentState.card.word)
         }
     }
 
     fun finishRoundAndExit() {
+        onPlaySound("complete")
+        val durSec = ((System.currentTimeMillis() - sessionStartMs) / 1000L).toInt().coerceAtLeast(1)
         val resultMap = wordStates.associate { it.card.keyHash to it.errorsInRound }
-        onCompleteRound(resultMap)
+        onCompleteRound(resultMap, durSec)
     }
 
     fun advanceQueue(reinsertDistance: Int? = null) {
@@ -160,9 +235,11 @@ fun StudyScreen(
             val idx = reinsertDistance.coerceIn(0, queue.size)
             queue.add(idx, head)
         }
+        turnCounter += 1
         if (queue.isEmpty()) {
             phase = SessionPhase.ROUND_SUMMARY
         }
+        emitSnapshot()
     }
 
     fun updateState(keyHash: String, transform: (SessionWordState) -> SessionWordState) {
@@ -199,6 +276,42 @@ fun StudyScreen(
             .fillMaxSize()
             .navigationBarsPadding()
             .imePadding()
+            .focusRequester(rootFocus)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown || phase != SessionPhase.LEARNING || showMnemonicDialog) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.One -> { choiceKeyTrigger = 0; true }
+                    Key.Two -> { choiceKeyTrigger = 1; true }
+                    Key.Three -> { choiceKeyTrigger = 2; true }
+                    Key.Four -> { choiceKeyTrigger = 3; true }
+                    Key.Spacebar -> {
+                        val c = currentState?.card
+                        if (c != null) onSpeak(c.word)
+                        spaceKeyTrigger += 1
+                        true
+                    }
+                    Key.Enter -> { enterKeyTrigger += 1; true }
+                    Key.DirectionLeft -> {
+                        if (historyOffset < history.size) historyOffset += 1
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        if (historyOffset > 0) historyOffset -= 1
+                        true
+                    }
+                    Key.S -> {
+                        val c = currentState?.card
+                        if (c != null) {
+                            val nextStar = !(starLookup[c.keyHash] ?: c.isStarred)
+                            updateState(c.keyHash) { it.copy(card = it.card.copy(isStarred = nextStar)) }
+                            onToggleStar(c.keyHash, nextStar)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
             .pointerInput(phase, history.size, historyOffset) {
                 if (phase != SessionPhase.LEARNING) return@pointerInput
                 detectHorizontalDragGestures(
@@ -235,7 +348,7 @@ fun StudyScreen(
                         modifier = Modifier
                             .vocabSurface(shape = RoundedCornerShape(999.dp))
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                if (historyOffset > 0) historyOffset = 0 else onBack()
+                                if (historyOffset > 0) historyOffset = 0 else exitPreservingProgress()
                             }
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
@@ -248,12 +361,19 @@ fun StudyScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         val activeCard = if (phase == SessionPhase.LEARNING) currentState?.card else spellingTargets.getOrNull(spellingIndex)
                         if (activeCard != null) {
-                            val isStar = activeCard.isStarred
+                            val isStar = starLookup[activeCard.keyHash] ?: activeCard.isStarred
+                            BasicText(
+                                text = "助记",
+                                style = TextStyle(color = if (activeCard.mnemonic.isNotBlank()) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    showMnemonicDialog = true
+                                }
+                            )
                             BasicText(
                                 text = if (isStar) "★" else "☆",
                                 style = TextStyle(color = if (isStar) Color(0xFFD97706) else t.muted, fontSize = 20.sp),
                                 modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    onToggleStar(activeCard.keyHash, !isStar)
+                                    val nextStar = !isStar; updateState(activeCard.keyHash) { it.copy(card = it.card.copy(isStarred = nextStar)) }; onToggleStar(activeCard.keyHash, nextStar)
                                 }
                             )
                         }
@@ -300,47 +420,70 @@ fun StudyScreen(
                 }
                 phase == SessionPhase.LEARNING && currentState != null -> {
                     AnimatedContent(
-                        targetState = Pair(currentState.card.keyHash, currentState.stage),
+                        targetState = Triple(currentState.card.keyHash, currentState.stage, turnCounter),
                         transitionSpec = {
                             (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(180)))
                                 .togetherWith(slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(160)))
                         },
                         label = "adaptive-card"
-                    ) { (_, stage) ->
+                    ) { (targetKey, stage, targetTurn) ->
+                        val cardState = wordStates.firstOrNull { it.card.keyHash == targetKey } ?: currentState
                         when (stage) {
                             WordStage.CHOICE -> AdaptiveChoiceCard(
-                                state = currentState,
+                                state = cardState,
+                                turnKey = targetTurn,
+                                fontScale = fontScale,
+                                hapticsEnabled = hapticsEnabled,
+                                keyChoiceIndex = choiceKeyTrigger,
+                                keyEnterTrigger = enterKeyTrigger,
+                                onConsumeKeyChoice = { choiceKeyTrigger = -1 },
+                                onPlaySound = onPlaySound,
+                                preferredDistractorKeys = confusionOpponentMap[cardState.card.keyHash].orEmpty(),
+                                onWrongPickPair = { wrongOptKey ->
+                                    onRecordConfusion(cardState.card.keyHash, wrongOptKey)
+                                },
                                 pool = allBookCards.ifEmpty { roundCards },
                                 onSpeak = onSpeak,
                                 onPassFirstTry = {
-                                    onRecordOutcome(currentState.card.keyHash, true)
+                                    if (isAdvancing) return@AdaptiveChoiceCard
+                                    isAdvancing = true
+                                    val passCard = cardState.card
+                                    val elapsed = (System.currentTimeMillis() - cardShownAtMs).coerceIn(200L, 30_000L)
+                                    onPlaySound("correct")
+                                    onRecordOutcome(passCard.keyHash, true, elapsed)
                                     history.add(
                                         ReviewHistoryEntry(
-                                            card = currentState.card,
+                                            card = passCard,
                                             stage = WordStage.CHOICE,
                                             wasCorrect = true,
                                             note = "四选一 · 一次答对"
                                         )
                                     )
-                                    updateState(currentState.card.keyHash) {
-                                        it.copy(stage = WordStage.RECOGNITION)
-                                    }
+                                    // Keep card in CHOICE while green feedback shows, then atomically promote & advance
                                     scope.launch {
                                         delay(320L)
+                                        updateState(passCard.keyHash) {
+                                            it.copy(stage = WordStage.RECOGNITION)
+                                        }
                                         advanceQueue(reinsertDistance = 2)
+                                        isAdvancing = false
                                     }
                                 },
                                 onWrongThenNext = {
-                                    onRecordOutcome(currentState.card.keyHash, false)
+                                    if (isAdvancing) return@AdaptiveChoiceCard
+                                    val wrongCard = cardState.card
+                                    val elapsed = (System.currentTimeMillis() - cardShownAtMs).coerceIn(200L, 30_000L)
+                                    onPlaySound("wrong")
+                                    onRecordOutcome(wrongCard.keyHash, false, elapsed)
                                     history.add(
                                         ReviewHistoryEntry(
-                                            card = currentState.card,
+                                            card = wrongCard,
                                             stage = WordStage.CHOICE,
                                             wasCorrect = false,
                                             note = "四选一 · 答错"
                                         )
                                     )
-                                    updateState(currentState.card.keyHash) {
+                                    updateState(wrongCard.keyHash) {
                                         it.copy(
                                             stage = WordStage.CHOICE,
                                             recognitionStreak = 0,
@@ -352,19 +495,28 @@ fun StudyScreen(
                                 }
                             )
                             WordStage.RECOGNITION -> AdaptiveRecognitionCard(
-                                state = currentState,
+                                state = cardState,
+                                turnKey = targetTurn,
+                                fontScale = fontScale,
+                                spaceTrigger = spaceKeyTrigger,
+                                enterTrigger = enterKeyTrigger,
+                                library = allBookCards.ifEmpty { roundCards },
+                                onShareCard = onShareCard,
                                 onSpeak = onSpeak,
                                 onFuzzy = {
-                                    onRecordOutcome(currentState.card.keyHash, false)
+                                    if (isAdvancing) return@AdaptiveRecognitionCard
+                                    val c = cardState.card
+                                    val elapsed = (System.currentTimeMillis() - cardShownAtMs).coerceIn(200L, 30_000L)
+                                    onRecordOutcome(c.keyHash, false, elapsed)
                                     history.add(
                                         ReviewHistoryEntry(
-                                            card = currentState.card,
+                                            card = c,
                                             stage = WordStage.RECOGNITION,
                                             wasCorrect = false,
                                             note = "识别 · 模糊退回四选一"
                                         )
                                     )
-                                    updateState(currentState.card.keyHash) {
+                                    updateState(c.keyHash) {
                                         it.copy(
                                             stage = WordStage.CHOICE,
                                             recognitionStreak = 0,
@@ -375,16 +527,19 @@ fun StudyScreen(
                                     advanceQueue(reinsertDistance = 1)
                                 },
                                 onRememberedMisread = {
-                                    onRecordOutcome(currentState.card.keyHash, false)
+                                    if (isAdvancing) return@AdaptiveRecognitionCard
+                                    val c = cardState.card
+                                    val elapsed = (System.currentTimeMillis() - cardShownAtMs).coerceIn(200L, 30_000L)
+                                    onRecordOutcome(c.keyHash, false, elapsed)
                                     history.add(
                                         ReviewHistoryEntry(
-                                            card = currentState.card,
+                                            card = c,
                                             stage = WordStage.RECOGNITION,
                                             wasCorrect = false,
                                             note = "识别 · 我记错了"
                                         )
                                     )
-                                    updateState(currentState.card.keyHash) {
+                                    updateState(c.keyHash) {
                                         it.copy(
                                             stage = WordStage.CHOICE,
                                             recognitionStreak = 0,
@@ -395,18 +550,21 @@ fun StudyScreen(
                                     advanceQueue(reinsertDistance = 1)
                                 },
                                 onConfirmNext = {
-                                    onRecordOutcome(currentState.card.keyHash, true)
-                                    val newStreak = currentState.recognitionStreak + 1
+                                    if (isAdvancing) return@AdaptiveRecognitionCard
+                                    val c = cardState.card
+                                    val elapsed = (System.currentTimeMillis() - cardShownAtMs).coerceIn(200L, 30_000L)
+                                    onRecordOutcome(c.keyHash, true, elapsed)
+                                    val newStreak = cardState.recognitionStreak + 1
                                     val mastered = newStreak >= 2
                                     history.add(
                                         ReviewHistoryEntry(
-                                            card = currentState.card,
+                                            card = c,
                                             stage = WordStage.RECOGNITION,
                                             wasCorrect = true,
                                             note = if (mastered) "已掌握（2/2）" else "认识进度（1/2）"
                                         )
                                     )
-                                    updateState(currentState.card.keyHash) {
+                                    updateState(c.keyHash) {
                                         it.copy(
                                             recognitionStreak = newStreak,
                                             masteredInRound = mastered
@@ -432,12 +590,14 @@ fun StudyScreen(
                             spellingIndex = 0
                             spellingAttempts = 0
                             phase = SessionPhase.SPELLING
+                            emitSnapshot()
                         },
                         onSpellWrong = {
                             spellingTargets = wrongWords.shuffled()
                             spellingIndex = 0
                             spellingAttempts = 0
                             phase = SessionPhase.SPELLING
+                            emitSnapshot()
                         },
                         onFinishRound = { finishRoundAndExit() }
                     )
@@ -448,6 +608,7 @@ fun StudyScreen(
                         MandatorySpellingCard(
                             card = target,
                             onSpeak = onSpeak,
+                            onCharErrors = onSpellingCharError,
                             onAttempt = { correct ->
                                 spellingAttempts += 1
                                 if (!correct) {
@@ -457,13 +618,15 @@ fun StudyScreen(
                                 }
                             },
                             onSolved = {
-                                onRecordOutcome(target.keyHash, true)
+                                onRecordOutcome(target.keyHash, true, 0L)
                                 scope.launch {
                                     delay(350L)
                                     if (spellingIndex + 1 >= spellingTargets.size) {
                                         phase = SessionPhase.SPELLING_SUMMARY
+                                        emitSnapshot()
                                     } else {
                                         spellingIndex += 1
+                                        emitSnapshot()
                                     }
                                 }
                             }
@@ -480,11 +643,68 @@ fun StudyScreen(
             }
         }
     }
+
+    if (showMnemonicDialog) {
+        val activeCard = if (phase == SessionPhase.LEARNING) currentState?.card else spellingTargets.getOrNull(spellingIndex)
+        if (activeCard != null) {
+            var mn by remember(activeCard.keyHash) { mutableStateOf(activeCard.mnemonic) }
+            Dialog(onDismissRequest = { showMnemonicDialog = false }) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    BasicText("助记笔记 · ${activeCard.word}", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                    Box(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal).padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        BasicTextField(
+                            value = mn,
+                            onValueChange = { mn = it },
+                            textStyle = TextStyle(color = t.ink, fontSize = 14.sp),
+                            cursorBrush = SolidColor(t.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (mn.isEmpty()) BasicText("写下词根词缀或联想记忆法…", style = TextStyle(color = t.muted, fontSize = 13.5.sp))
+                                inner()
+                            }
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showMnemonicDialog = false }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) { BasicText("取消", style = TextStyle(color = t.ink, fontSize = 13.sp)) }
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    updateState(activeCard.keyHash) { it.copy(card = it.card.copy(mnemonic = mn.trim())) }
+                                    onUpdateMnemonic(activeCard.keyHash, mn.trim())
+                                    showMnemonicDialog = false
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) { BasicText("保存", style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun AdaptiveChoiceCard(
     state: SessionWordState,
+    turnKey: Int,
+    fontScale: Float = 1.0f,
+    hapticsEnabled: Boolean = true,
+    keyChoiceIndex: Int = -1,
+    keyEnterTrigger: Int = 0,
+    onConsumeKeyChoice: () -> Unit = {},
+    onPlaySound: (String) -> Unit = {},
+    preferredDistractorKeys: Set<String> = emptySet(),
+    onWrongPickPair: (String) -> Unit = {},
     pool: List<WordCard>,
     onSpeak: (String) -> Unit,
     onPassFirstTry: () -> Unit,
@@ -494,12 +714,14 @@ private fun AdaptiveChoiceCard(
     val haptics = LocalHapticFeedback.current
     val card = state.card
 
-    val options = remember(card.keyHash, pool) {
+    val options = remember(card.keyHash, turnKey, preferredDistractorKeys) {
         val correctMeaning = card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(22) }
-        val distractors = pool
-            .filter { it.keyHash != card.keyHash }
+        val candidates = pool
+            .filter { it.keyHash != card.keyHash && !it.word.equals(card.word, ignoreCase = true) }
             .distinctBy { it.word.lowercase() }
-            .shuffled()
+        val prioritized = candidates.filter { it.keyHash in preferredDistractorKeys }.shuffled()
+        val fallback = candidates.filter { it.keyHash !in preferredDistractorKeys }.shuffled()
+        val distractors = (prioritized + fallback)
             .take(3)
             .map {
                 ChoiceOptionItem(
@@ -512,10 +734,36 @@ private fun AdaptiveChoiceCard(
         (listOf(ChoiceOptionItem(card.keyHash, card.word, correctMeaning, true)) + distractors).shuffled()
     }
 
-    var wrongPicked by remember(card.keyHash) { mutableStateOf(false) }
-    var firstCorrect by remember(card.keyHash) { mutableStateOf(false) }
-    var revealedOptionKeys by remember(card.keyHash) { mutableStateOf(setOf<String>()) }
-    var wrongKey by remember(card.keyHash) { mutableStateOf<String?>(null) }
+    var wrongPicked by remember(card.keyHash, turnKey) { mutableStateOf(false) }
+    var firstCorrect by remember(card.keyHash, turnKey) { mutableStateOf(false) }
+    var revealedOptionKeys by remember(card.keyHash, turnKey) { mutableStateOf(setOf<String>()) }
+    var wrongKey by remember(card.keyHash, turnKey) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(keyChoiceIndex) {
+        if (keyChoiceIndex in options.indices && !firstCorrect) {
+            val opt = options[keyChoiceIndex]
+            onConsumeKeyChoice()
+            if (!wrongPicked) {
+                if (opt.isCorrect) {
+                    if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    firstCorrect = true
+                    onPassFirstTry()
+                } else {
+                    if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onPlaySound("wrong")
+                    onWrongPickPair(opt.wordKeyHash)
+                    wrongPicked = true
+                    wrongKey = opt.wordKeyHash
+                    revealedOptionKeys = revealedOptionKeys + opt.wordKeyHash
+                }
+            } else {
+                revealedOptionKeys = revealedOptionKeys + opt.wordKeyHash
+            }
+        }
+    }
+    LaunchedEffect(keyEnterTrigger) {
+        if (keyEnterTrigger > 0 && wrongPicked) onWrongThenNext()
+    }
 
     Column(
         modifier = Modifier
@@ -531,7 +779,7 @@ private fun AdaptiveChoiceCard(
                 .padding(26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 34.sp, fontWeight = FontWeight.Bold))
+            BasicText(card.word, style = TextStyle(color = t.ink, fontSize = (34f * fontScale).sp, fontWeight = FontWeight.Bold))
             Spacer(Modifier.height(6.dp))
             BasicText(
                 text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
@@ -568,11 +816,13 @@ private fun AdaptiveChoiceCard(
                     ) {
                         if (!wrongPicked) {
                             if (opt.isCorrect) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 firstCorrect = true
                                 onPassFirstTry()
                             } else {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onPlaySound("wrong")
+                                onWrongPickPair(opt.wordKeyHash)
                                 wrongPicked = true
                                 wrongKey = opt.wordKeyHash
                                 revealedOptionKeys = revealedOptionKeys + opt.wordKeyHash
@@ -622,6 +872,12 @@ private fun AdaptiveChoiceCard(
 @Composable
 private fun AdaptiveRecognitionCard(
     state: SessionWordState,
+    turnKey: Int,
+    fontScale: Float = 1.0f,
+    spaceTrigger: Int = 0,
+    enterTrigger: Int = 0,
+    library: List<WordCard> = emptyList(),
+    onShareCard: (WordCard) -> Unit = {},
     onSpeak: (String) -> Unit,
     onFuzzy: () -> Unit,
     onRememberedMisread: () -> Unit,
@@ -629,7 +885,17 @@ private fun AdaptiveRecognitionCard(
 ) {
     val t = LocalVocabTokens.current
     val card = state.card
-    var revealed by remember(card.keyHash) { mutableStateOf(false) }
+    var revealed by remember(card.keyHash, turnKey) { mutableStateOf(false) }
+    val synonyms = remember(card.keyHash, library.size) {
+        SynonymClusterAnalyzer.findSynonyms(card, library, limit = 4)
+    }
+
+    LaunchedEffect(spaceTrigger) {
+        if (spaceTrigger > 0 && !revealed) revealed = true
+    }
+    LaunchedEffect(enterTrigger) {
+        if (enterTrigger > 0 && revealed) onConfirmNext()
+    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -650,7 +916,7 @@ private fun AdaptiveRecognitionCard(
                 style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
             )
             Spacer(Modifier.height(14.dp))
-            BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 38.sp, fontWeight = FontWeight.Bold))
+            BasicText(card.word, style = TextStyle(color = t.ink, fontSize = (38f * fontScale).sp, fontWeight = FontWeight.Bold))
             Spacer(Modifier.height(8.dp))
             BasicText(
                 text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
@@ -667,10 +933,51 @@ private fun AdaptiveRecognitionCard(
                     Spacer(Modifier.height(12.dp))
                     BasicText(
                         text = "${card.exampleEn}  🔊",
-                        style = TextStyle(color = t.muted, fontSize = 13.5.sp, lineHeight = 21.sp),
+                        style = TextStyle(color = t.muted, fontSize = (13.5f * fontScale).sp, lineHeight = (21f * fontScale).sp),
                         modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(card.exampleEn) }
                     )
                 }
+                if (card.exampleZh.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        text = card.exampleZh,
+                        style = TextStyle(color = t.muted.copy(alpha = 0.85f), fontSize = (12.5f * fontScale).sp, lineHeight = (19f * fontScale).sp)
+                    )
+                }
+                if (card.mnemonic.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(t.accentTonal).padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        BasicText("助记：${card.mnemonic}", style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+                    }
+                }
+                if (synonyms.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText("同义：", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
+                        synonyms.forEach { syn ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(t.surfaceTonal)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(syn.word) }
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                BasicText(syn.word, style = TextStyle(color = t.inkSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium), maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                BasicText(
+                    text = "分享单词卡",
+                    style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onShareCard(card) }
+                )
             }
         }
 
@@ -797,9 +1104,17 @@ private fun HistoryPeekCard(
 }
 
 @Composable
+private enum class SpellingHintMode(val label: String) {
+    SEQUENTIAL("逐字"),
+    VOWELS("元音"),
+    CONSONANTS("辅音"),
+    ENDS("首尾")
+}
+
 private fun MandatorySpellingCard(
     card: WordCard,
     onSpeak: (String) -> Unit,
+    onCharErrors: (List<Char>) -> Unit = {},
     onAttempt: (Boolean) -> Unit,
     onSolved: () -> Unit
 ) {
@@ -809,14 +1124,37 @@ private fun MandatorySpellingCard(
     var input by remember(card.keyHash) { mutableStateOf("") }
     var feedback by remember(card.keyHash) { mutableStateOf<Boolean?>(null) }
     var hintCount by remember(card.keyHash) { mutableIntStateOf(0) }
+    var hintMode by remember(card.keyHash) { mutableStateOf(SpellingHintMode.SEQUENTIAL) }
+    val vowels = remember { setOf('a', 'e', 'i', 'o', 'u') }
+
+    fun isHinted(idx: Int, ch: Char): Boolean {
+        val lower = ch.lowercaseChar()
+        return when (hintMode) {
+            SpellingHintMode.SEQUENTIAL -> idx < hintCount
+            SpellingHintMode.VOWELS -> lower in vowels
+            SpellingHintMode.CONSONANTS -> lower.isLetter() && lower !in vowels
+            SpellingHintMode.ENDS -> targetWord.isNotEmpty() && (idx == 0 || idx == targetWord.lastIndex)
+        }
+    }
 
     LaunchedEffect(card.keyHash) {
         runCatching { focusRequester.requestFocus() }
     }
 
     fun submit() {
-        val correct = input.trim().equals(targetWord, ignoreCase = true)
+        val trimmed = input.trim()
+        val correct = trimmed.equals(targetWord, ignoreCase = true)
         feedback = correct
+        if (!correct) {
+            val missed = mutableListOf<Char>()
+            targetWord.forEachIndexed { idx, ch ->
+                val typed = trimmed.getOrNull(idx)
+                if (ch.isLetter() && (typed == null || !typed.equals(ch, ignoreCase = true))) {
+                    missed += ch.lowercaseChar()
+                }
+            }
+            if (missed.isNotEmpty()) onCharErrors(missed)
+        }
         onAttempt(correct)
         if (correct) onSolved()
     }
@@ -848,7 +1186,7 @@ private fun MandatorySpellingCard(
         ) {
             targetWord.forEachIndexed { idx, ch ->
                 val typed = input.getOrNull(idx)
-                val hinted = idx < hintCount
+                val hinted = isHinted(idx, ch)
                 val shown = when {
                     typed != null -> typed.toString()
                     hinted -> ch.toString()
@@ -914,12 +1252,42 @@ private fun MandatorySpellingCard(
         }
 
         if (feedback != true) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText("提示策略", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
+                SpellingHintMode.entries.forEach { mode ->
+                    val sel = hintMode == mode
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (sel) t.accentTonal else t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                hintMode = mode
+                                if (mode == SpellingHintMode.SEQUENTIAL && hintCount == 0) {
+                                    hintCount = 1.coerceAtMost(targetWord.length)
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        BasicText(
+                            mode.label,
+                            style = TextStyle(color = if (sel) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
                         .background(t.surfaceTonal)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            hintMode = SpellingHintMode.SEQUENTIAL
                             hintCount = (hintCount + 1).coerceAtMost(targetWord.length)
                         }
                         .padding(horizontal = 18.dp, vertical = 13.dp),

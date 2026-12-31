@@ -1,7 +1,10 @@
 package com.xiaoxin.cike.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -32,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.xiaoxin.cike.data.local.ExportFormat
 import com.xiaoxin.cike.data.model.WordCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.vocabSurface
@@ -43,30 +48,56 @@ fun WordListScreen(
     onBack: () -> Unit,
     onSpeak: (String) -> Unit,
     onToggleStar: (String, Boolean) -> Unit,
-    onSaveWord: (existingKey: String?, word: String, phonetic: String, meaning: String, example: String) -> Unit,
+    onSaveWord: (existingKey: String?, word: String, phonetic: String, meaning: String, example: String, exampleZh: String, mnemonic: String) -> Unit,
     onDeleteWord: (String) -> Unit,
+    onResetWordProgress: (String) -> Unit = {},
+    onBatchStar: (List<String>, Boolean) -> Unit = { _, _ -> },
+    onBatchDelete: (List<String>) -> Unit = {},
+    onBatchResetProgress: (List<String>) -> Unit = {},
+    onExportCards: (String, List<WordCard>, ExportFormat) -> Unit = { _, _, _ -> },
+    onShareCard: (WordCard) -> Unit = {},
     onStartStudyFiltered: ((List<WordCard>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableStateOf(0) } // 0 = 全部, 1 = 收藏, 2 = 错词
+    var selectedChapter by remember { mutableStateOf("全部") }
     var editingCard by remember { mutableStateOf<WordCard?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var batchMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(setOf<String>()) }
 
-    val filtered = remember(cards, query, filterTab) {
+    val chapters = remember(cards) {
+        val unique = cards.map { it.chapter.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+        if (unique.size > 1) listOf("全部") + unique else emptyList()
+    }
+
+    val filtered = remember(cards, query, filterTab, selectedChapter) {
         cards.filter { c ->
             val matchFilter = when (filterTab) {
                 1 -> c.isStarred
                 2 -> c.errorCountTotal > 0
                 else -> true
             }
+            val matchChapter = selectedChapter == "全部" || c.chapter.trim() == selectedChapter
             val q = query.trim().lowercase()
             val matchQuery = q.isEmpty() ||
                 c.word.lowercase().contains(q) ||
                 c.explanation.lowercase().contains(q) ||
+                c.mnemonic.lowercase().contains(q) ||
                 c.coreMeanings.any { it.lowercase().contains(q) }
-            matchFilter && matchQuery
+            matchFilter && matchChapter && matchQuery
+        }
+    }
+
+    BackHandler(enabled = !showAddDialog && !showExportDialog && editingCard == null) {
+        if (batchMode) {
+            batchMode = false
+            selectedKeys = emptySet()
+        } else {
+            onBack()
         }
     }
 
@@ -74,7 +105,7 @@ fun WordListScreen(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -84,20 +115,35 @@ fun WordListScreen(
             Box(
                 modifier = Modifier
                     .vocabSurface(shape = RoundedCornerShape(999.dp))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onBack() }
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        if (batchMode) {
+                            batchMode = false
+                            selectedKeys = emptySet()
+                        } else onBack()
+                    }
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
-                BasicText("← 返回", style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium))
+                BasicText(if (batchMode) "取消" else "← 返回", style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium))
             }
             BasicText(title, style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(t.accent)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showAddDialog = true }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                BasicText("+ 加词", style = TextStyle(color = t.onAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showExportDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    BasicText("导出", style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(t.accent)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showAddDialog = true }
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                ) {
+                    BasicText("+ 加词", style = TextStyle(color = t.onAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                }
             }
         }
 
@@ -116,19 +162,19 @@ fun WordListScreen(
                 cursorBrush = SolidColor(t.accent),
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
-                    if (query.isEmpty()) BasicText("搜索单词或释义", style = TextStyle(color = t.muted, fontSize = 14.sp))
+                    if (query.isEmpty()) BasicText("搜索单词、释义或助记", style = TextStyle(color = t.muted, fontSize = 14.sp))
                     inner()
                 }
             )
         }
 
-        // Filter chips + quick study trigger
+        // Filter chips + multi-select + quick study trigger
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("全部", "收藏", "错词").forEachIndexed { idx, label ->
                     val sel = filterTab == idx
                     Box(
@@ -136,7 +182,7 @@ fun WordListScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (sel) t.accent else t.surfaceTonal)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { filterTab = idx }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
                     ) {
                         BasicText(
                             text = label,
@@ -146,8 +192,20 @@ fun WordListScreen(
                         )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (batchMode) t.accentTonal else t.surfaceTonal)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            batchMode = !batchMode
+                            selectedKeys = emptySet()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    BasicText("多选", style = TextStyle(color = if (batchMode) t.accent else t.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                }
             }
-            if (onStartStudyFiltered != null && filtered.isNotEmpty()) {
+            if (!batchMode && onStartStudyFiltered != null && filtered.isNotEmpty()) {
                 BasicText(
                     text = "特训 ${filtered.size} 词 →",
                     style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
@@ -158,25 +216,76 @@ fun WordListScreen(
             }
         }
 
+        // Chapter chips when multiple chapters exist
+        if (chapters.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                chapters.forEach { ch ->
+                    val sel = selectedChapter == ch
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (sel) t.accentTonal else t.surface)
+                            .border(0.8.dp, if (sel) t.accent else t.border, RoundedCornerShape(999.dp))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { selectedChapter = ch }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        BasicText(
+                            text = ch,
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(color = if (sel) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        )
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             items(filtered, key = { it.keyHash }) { card ->
+                val isSelected = card.keyHash in selectedKeys
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .vocabSurface(shape = RoundedCornerShape(16.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { editingCard = card }
+                        .border(if (isSelected) 1.5.dp else 0.dp, if (isSelected) t.accent else Color.Transparent, RoundedCornerShape(16.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            if (batchMode) {
+                                selectedKeys = if (isSelected) selectedKeys - card.keyHash else selectedKeys + card.keyHash
+                            } else {
+                                editingCard = card
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (batchMode) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSelected) t.accent else t.surfaceTonal)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            BasicText(if (isSelected) "✓" else " ", style = TextStyle(color = t.onAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BasicText(card.word, style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                             if (card.errorCountTotal > 0) {
                                 BasicText("错${card.errorCountTotal}", style = TextStyle(color = t.again, fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
+                            }
+                            if (card.chapter.isNotBlank()) {
+                                BasicText(card.chapter, style = TextStyle(color = t.muted, fontSize = 10.5.sp))
                             }
                         }
                         BasicText(
@@ -184,77 +293,201 @@ fun WordListScreen(
                             maxLines = 1,
                             style = TextStyle(color = t.muted, fontSize = 12.5.sp)
                         )
+                        if (card.mnemonic.isNotBlank()) {
+                            BasicText(
+                                text = "助记：${card.mnemonic}",
+                                maxLines = 1,
+                                style = TextStyle(color = t.accent, fontSize = 11.sp)
+                            )
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BasicText(
-                            text = "🔊",
-                            style = TextStyle(fontSize = 15.sp),
-                            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(card.word) }
-                        )
-                        BasicText(
-                            text = if (card.isStarred) "★" else "☆",
-                            style = TextStyle(color = if (card.isStarred) Color(0xFFD97706) else t.muted, fontSize = 19.sp),
-                            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                onToggleStar(card.keyHash, !card.isStarred)
-                            }
-                        )
+                    if (!batchMode) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            BasicText(
+                                text = "🔊",
+                                style = TextStyle(fontSize = 15.sp),
+                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(card.word) }
+                            )
+                            BasicText(
+                                text = if (card.isStarred) "★" else "☆",
+                                style = TextStyle(color = if (card.isStarred) Color(0xFFD97706) else t.muted, fontSize = 19.sp),
+                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    onToggleStar(card.keyHash, !card.isStarred)
+                                }
+                            )
+                        }
                     }
                 }
             }
-            item { Spacer(Modifier.height(78.dp)) }
+        }
+
+        // Batch action bar
+        if (batchMode) {
+            val keysList = selectedKeys.toList()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(18.dp), useTonalFill = true)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = if (selectedKeys.size == filtered.size && filtered.isNotEmpty()) "全不选" else "全选(${filtered.size})",
+                    style = TextStyle(color = t.ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        selectedKeys = if (selectedKeys.size == filtered.size) emptySet() else filtered.map { it.keyHash }.toSet()
+                    }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(
+                        text = "标星",
+                        style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.clickable(enabled = keysList.isNotEmpty(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            onBatchStar(keysList, true); batchMode = false; selectedKeys = emptySet()
+                        }
+                    )
+                    BasicText(
+                        text = "重学",
+                        style = TextStyle(color = t.ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.clickable(enabled = keysList.isNotEmpty(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            onBatchResetProgress(keysList); batchMode = false; selectedKeys = emptySet()
+                        }
+                    )
+                    BasicText(
+                        text = "删除(${keysList.size})",
+                        style = TextStyle(color = t.again, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.clickable(enabled = keysList.isNotEmpty(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            onBatchDelete(keysList); batchMode = false; selectedKeys = emptySet()
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        Dialog(onDismissRequest = { showExportDialog = false }) {
+            Column(
+                modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BasicText("导出「$title」", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                ExportFormat.entries.forEach { fmt ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                showExportDialog = false
+                                onExportCards(title, filtered.ifEmpty { cards }, fmt)
+                            }
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(fmt.label, style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showExportDialog = false }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("取消", style = TextStyle(color = t.muted, fontSize = 13.sp))
+                }
+            }
         }
     }
 
     if (showAddDialog || editingCard != null) {
-        val current = editingCard
-        WordEditorDialog(
-            initial = current,
+        val target = editingCard
+        WordEditDialog(
+            initial = target,
             onDismiss = { showAddDialog = false; editingCard = null },
-            onSave = { w, ph, m, ex ->
-                onSaveWord(current?.keyHash, w, ph, m, ex)
-                showAddDialog = false
-                editingCard = null
+            onSave = { w, ph, m, ex, exZh, mn ->
+                onSaveWord(target?.keyHash, w, ph, m, ex, exZh, mn)
+                showAddDialog = false; editingCard = null
             },
-            onDelete = current?.let { c ->
-                {
-                    onDeleteWord(c.keyHash)
-                    editingCard = null
-                }
-            }
+            onDelete = if (target != null) {
+                { onDeleteWord(target.keyHash); editingCard = null }
+            } else null,
+            onResetProgress = if (target != null) {
+                { onResetWordProgress(target.keyHash); editingCard = null }
+            } else null,
+            onShare = if (target != null) {
+                { onShareCard(target); editingCard = null }
+            } else null
         )
     }
 }
 
 @Composable
-private fun WordEditorDialog(
+private fun WordEditDialog(
     initial: WordCard?,
     onDismiss: () -> Unit,
-    onSave: (word: String, phonetic: String, meaning: String, example: String) -> Unit,
-    onDelete: (() -> Unit)?
+    onSave: (word: String, phonetic: String, meaning: String, example: String, exampleZh: String, mnemonic: String) -> Unit,
+    onDelete: (() -> Unit)?,
+    onResetProgress: (() -> Unit)?,
+    onShare: (() -> Unit)?
 ) {
     val t = LocalVocabTokens.current
     var word by remember { mutableStateOf(initial?.word ?: "") }
     var phonetic by remember { mutableStateOf(initial?.phonetic ?: "") }
     var meaning by remember { mutableStateOf(initial?.explanation ?: initial?.coreMeanings?.joinToString("；") ?: "") }
     var example by remember { mutableStateOf(initial?.exampleEn ?: "") }
+    var exampleZh by remember { mutableStateOf(initial?.exampleZh ?: "") }
+    var mnemonic by remember { mutableStateOf(initial?.mnemonic ?: "") }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(24.dp)).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .vocabSurface(shape = RoundedCornerShape(22.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            BasicText(if (initial == null) "新增单词" else "编辑单词", style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold))
-            EditorField("英文单词", word) { word = it }
-            EditorField("音标（可选）", phonetic) { phonetic = it }
-            EditorField("中文释义", meaning) { meaning = it }
-            EditorField("例句（可选）", example) { example = it }
+            BasicText(
+                text = if (initial == null) "添加单词" else "编辑单词",
+                style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            )
+            DialogField(word, { word = it }, "英文单词")
+            DialogField(phonetic, { phonetic = it }, "音标（可选）")
+            DialogField(meaning, { meaning = it }, "中文释义")
+            DialogField(example, { example = it }, "英文例句（可选）")
+            DialogField(exampleZh, { exampleZh = it }, "例句翻译（可选）")
+            DialogField(mnemonic, { mnemonic = it }, "助记笔记（可选）")
 
-            Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (initial != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onResetProgress != null) {
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onResetProgress() }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText("重置该词进度", style = TextStyle(color = t.ink, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+                        }
+                    }
+                    if (onShare != null) {
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(t.accentTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onShare() }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText("分享卡片", style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (onDelete != null) {
                     Box(
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(t.again.copy(alpha = 0.14f))
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.again.copy(alpha = 0.14f))
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDelete() }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         BasicText("删除", style = TextStyle(color = t.again, fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
                     }
@@ -265,12 +498,14 @@ private fun WordEditorDialog(
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText("取消", style = TextStyle(color = t.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium))
+                    BasicText("取消", style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium))
                 }
                 Box(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            if (word.isNotBlank() && meaning.isNotBlank()) onSave(word.trim(), phonetic.trim(), meaning.trim(), example.trim())
+                            if (word.isNotBlank() && meaning.isNotBlank()) {
+                                onSave(word.trim(), phonetic.trim(), meaning.trim(), example.trim(), exampleZh.trim(), mnemonic.trim())
+                            }
                         }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -283,17 +518,20 @@ private fun WordEditorDialog(
 }
 
 @Composable
-private fun EditorField(placeholder: String, value: String, onChange: (String) -> Unit) {
+private fun DialogField(value: String, onValueChange: (String) -> Unit, placeholder: String) {
     val t = LocalVocabTokens.current
     Box(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(t.surfaceTonal)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         BasicTextField(
             value = value,
-            onValueChange = onChange,
+            onValueChange = onValueChange,
             singleLine = true,
-            textStyle = TextStyle(color = t.ink, fontSize = 14.sp),
+            textStyle = TextStyle(color = t.ink, fontSize = 13.5.sp),
             cursorBrush = SolidColor(t.accent),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->

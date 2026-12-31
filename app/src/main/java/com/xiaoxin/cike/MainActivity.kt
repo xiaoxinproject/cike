@@ -2,6 +2,7 @@ package com.xiaoxin.cike
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -46,14 +47,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import com.xiaoxin.cike.data.local.ExportFormat
 import com.xiaoxin.cike.data.model.WordCard
+import com.xiaoxin.cike.domain.audio.FeedbackEffects
 import com.xiaoxin.cike.domain.audio.TtsSpeaker
+import com.xiaoxin.cike.system.WordCardShareHelper
 import com.xiaoxin.cike.ui.CikeViewModel
 import com.xiaoxin.cike.ui.components.AppTab
+import com.xiaoxin.cike.ui.components.AudioLoopDialog
 import com.xiaoxin.cike.ui.components.CikeSplashOverlay
 import com.xiaoxin.cike.ui.components.FloatingPillNav
 import com.xiaoxin.cike.ui.screens.HomeScreen
 import com.xiaoxin.cike.ui.screens.SettingsScreen
+import com.xiaoxin.cike.ui.screens.StatsScreen
 import com.xiaoxin.cike.ui.screens.StudyScreen
 import com.xiaoxin.cike.ui.screens.WordListScreen
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
@@ -67,6 +73,7 @@ private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK }
 class MainActivity : ComponentActivity() {
     private val vm: CikeViewModel by viewModels()
     private lateinit var speaker: TtsSpeaker
+    private lateinit var fx: FeedbackEffects
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -74,6 +81,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         speaker = TtsSpeaker(this)
+        fx = FeedbackEffects()
 
         setContent {
             val config by vm.appConfig.collectAsState()
@@ -83,10 +91,23 @@ class MainActivity : ComponentActivity() {
 
             var activeTab by remember { mutableStateOf(AppTab.HOME) }
             var inStudySession by remember { mutableStateOf(false) }
+            var isCrossBookSession by remember { mutableStateOf(false) }
             var customStudyCards by remember { mutableStateOf<List<WordCard>?>(null) }
             var subPage by remember { mutableStateOf(SubPage.NONE) }
+            var returnToSubPage by remember { mutableStateOf(SubPage.NONE) }
             var showSplash by remember { mutableStateOf(true) }
             var homeRevealed by remember { mutableStateOf(false) }
+            var pendingExportText by remember { mutableStateOf<String?>(null) }
+            var showAudioLoop by remember { mutableStateOf(false) }
+
+            BackHandler(enabled = showSplash || showAudioLoop || subPage != SubPage.NONE || activeTab != AppTab.HOME) {
+                when {
+                    showSplash -> { homeRevealed = true; showSplash = false }
+                    showAudioLoop -> showAudioLoop = false
+                    subPage != SubPage.NONE -> subPage = SubPage.NONE
+                    activeTab != AppTab.HOME -> activeTab = AppTab.HOME
+                }
+            }
 
             val importLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
@@ -114,6 +135,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val exportSaveLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("*/*")
+            ) { uri ->
+                val payload = pendingExportText
+                pendingExportText = null
+                if (uri != null && payload != null) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
+                    }.onSuccess {
+                        vm.notifyBanner("已导出词表")
+                    }
+                }
+            }
+
             val backupRestoreLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
@@ -126,6 +161,15 @@ class MainActivity : ComponentActivity() {
             }
 
             val speak: (String) -> Unit = { txt -> speaker.speak(txt, config.accentUs, config.speechRate) }
+            val playSound: (String) -> Unit = { kind ->
+                if (config.soundEnabled) {
+                    when (kind) {
+                        "correct" -> fx.playCorrect()
+                        "wrong" -> fx.playWrong()
+                        "complete" -> fx.playComplete()
+                    }
+                }
+            }
 
             VocabTheme(
                 palette = config.palette,
@@ -140,6 +184,10 @@ class MainActivity : ComponentActivity() {
                     controller.isAppearanceLightNavigationBars = !t.isDark
                 }
 
+                val shareCard: (WordCard) -> Unit = { card ->
+                    WordCardShareHelper.shareWordCard(this@MainActivity, card, t.accent.toArgb(), t.isDark)
+                }
+
                 val contentScale by animateFloatAsState(
                     targetValue = if (homeRevealed) 1f else 0.98f,
                     animationSpec = tween(920),
@@ -152,19 +200,54 @@ class MainActivity : ComponentActivity() {
                 )
 
                 val studyOverlay = @Composable {
-                    val bookTitle = state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "复习"
+                    val sessionKey = when {
+                        customStudyCards != null -> "custom_filtered"
+                        isCrossBookSession -> "cross_book_due"
+                        else -> state.activeBookId ?: "starter_core"
+                    }
+                    val bookTitle = when {
+                        isCrossBookSession -> "跨词书混合复习"
+                        customStudyCards != null -> "专项特训"
+                        else -> state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "复习"
+                    }
+                    val cardsForRound = when {
+                        customStudyCards != null -> customStudyCards!!
+                        isCrossBookSession -> state.allDueRoundCards
+                        else -> state.roundCards
+                    }
                     StudyScreen(
+                        sessionKey = sessionKey,
                         bookTitle = bookTitle,
-                        roundCards = customStudyCards ?: state.roundCards,
+                        roundCards = cardsForRound,
                         allBookCards = state.allCards.ifEmpty { state.activeBookCards },
                         autoSpeak = config.autoSpeak,
-                        onBack = { inStudySession = false; customStudyCards = null },
-                        onToggleStar = { k, s -> vm.toggleStar(k, s) },
-                        onRecordOutcome = { key, ok -> vm.recordOutcome(key, ok) },
-                        onCompleteRound = { results ->
-                            vm.completeRound(results)
+                        fontScale = config.fontScale,
+                        hapticsEnabled = config.hapticsEnabled,
+                        initialSnapshot = vm.getSessionSnapshot(sessionKey),
+                        onSnapshotChange = { vm.saveSessionSnapshot(it) },
+                        onBack = {
                             inStudySession = false
+                            isCrossBookSession = false
                             customStudyCards = null
+                            if (returnToSubPage != SubPage.NONE) {
+                                subPage = returnToSubPage
+                                returnToSubPage = SubPage.NONE
+                            }
+                        },
+                        onToggleStar = { k, s -> vm.toggleStar(k, s) },
+                        onUpdateMnemonic = { k, mn -> vm.updateMnemonic(k, mn) },
+                        onShareCard = shareCard,
+                        onPlaySound = playSound,
+                        confusionOpponentMap = state.confusionOpponentMap,
+                        onRecordConfusion = { targetKey, wrongKey -> vm.recordConfusionPair(targetKey, wrongKey) },
+                        onSpellingCharError = { chars -> vm.recordSpellingCharErrors(chars) },
+                        onRecordOutcome = { key, ok, responseMs -> vm.recordOutcome(key, ok, responseMs) },
+                        onCompleteRound = { results, durationSec ->
+                            vm.completeRound(bookTitle, results, durationSec, sessionKey)
+                            inStudySession = false
+                            isCrossBookSession = false
+                            customStudyCards = null
+                            returnToSubPage = SubPage.NONE
                         },
                         onSpeak = speak
                     )
@@ -178,14 +261,18 @@ class MainActivity : ComponentActivity() {
                         masteredCount = state.masteredCount,
                         wrongCount = state.wrongBookCards.size,
                         starredCount = state.starredCards.size,
-                        todayReviews = state.todayReviews,
-                        streakDays = state.streakDays,
-                        last7DaysPace = state.last7DaysPace,
-                        dailyCounts70 = state.dailyCounts70,
-                        dailyGoal = config.dailyGoal,
+                        pausedBookIds = state.pausedBookIds,
                         onSelectBook = { vm.selectBook(it) },
                         onStartBookStudy = { bookId ->
                             vm.selectBook(bookId)
+                            isCrossBookSession = false
+                            returnToSubPage = SubPage.NONE
+                            customStudyCards = null
+                            inStudySession = true
+                        },
+                        onStartAllDueStudy = {
+                            isCrossBookSession = true
+                            returnToSubPage = SubPage.NONE
                             customStudyCards = null
                             inStudySession = true
                         },
@@ -194,6 +281,7 @@ class MainActivity : ComponentActivity() {
                         onOpenWordList = { id -> vm.selectBook(id); subPage = SubPage.WORD_LIST },
                         onOpenWrongBook = { subPage = SubPage.WRONG_BOOK },
                         onOpenStarredBook = { subPage = SubPage.STARRED_BOOK },
+                        onOpenAudioLoop = { showAudioLoop = true },
                         onImportBook = { importLauncher.launch(arrayOf("*/*")) }
                     )
                 }
@@ -223,12 +311,25 @@ class MainActivity : ComponentActivity() {
                                     onBack = { subPage = SubPage.NONE },
                                     onSpeak = speak,
                                     onToggleStar = { k, s -> vm.toggleStar(k, s) },
-                                    onSaveWord = { existing, w, ph, m, ex ->
+                                    onSaveWord = { existing, w, ph, m, ex, exZh, mn ->
                                         val bId = state.activeBookId ?: state.books.firstOrNull()?.id ?: "starter_core"
-                                        vm.saveWord(bId, existing, w, ph, m, ex)
+                                        vm.saveWord(bId, existing, w, ph, m, ex, exZh, mn)
                                     },
                                     onDeleteWord = { vm.deleteWord(it) },
+                                    onResetWordProgress = { vm.resetWordProgress(it) },
+                                    onBatchStar = { keys, st -> vm.batchStar(keys, st) },
+                                    onBatchDelete = { keys -> vm.batchDelete(keys) },
+                                    onBatchResetProgress = { keys -> vm.batchResetProgress(keys) },
+                                    onExportCards = { exportTitle, exportList, fmt ->
+                                        pendingExportText = vm.buildExportContent(exportTitle, exportList, fmt)
+                                        val safeName = exportTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                                        exportSaveLauncher.launch("${safeName}.${fmt.ext}")
+                                    },
+                                    onShareCard = shareCard,
                                     onStartStudyFiltered = { filtered ->
+                                        vm.clearSessionSnapshot("custom_filtered")
+                                        returnToSubPage = subPage
+                                        isCrossBookSession = false
                                         customStudyCards = filtered
                                         subPage = SubPage.NONE
                                         inStudySession = true
@@ -263,15 +364,36 @@ class MainActivity : ComponentActivity() {
                                 ) { tab ->
                                     when (tab) {
                                         AppTab.HOME -> homePane()
+                                        AppTab.STATS -> StatsScreen(
+                                            todayReviews = state.todayReviews,
+                                            todayFocusSec = state.todayFocusSec,
+                                            dailyGoal = config.dailyGoal,
+                                            streakDays = state.streakDays,
+                                            dueCount = state.dueCount,
+                                            masteredCount = state.masteredCount,
+                                            last7DaysPace = state.last7DaysPace,
+                                            dailyCounts70 = state.dailyCounts70,
+                                            sessionRecords = state.sessionRecords,
+                                            confusionPairs = state.confusionPairs,
+                                            fastCount = state.fastCount,
+                                            hesitantCount = state.hesitantCount,
+                                            stubbornCount = state.stubbornCount,
+                                            examReport = state.examReport,
+                                            charErrorCounts = state.charErrorCounts
+                                        )
                                         AppTab.SETTINGS -> SettingsScreen(
                                             palette = config.palette,
                                             material = config.material,
                                             mode = config.mode,
                                             dailyGoal = config.dailyGoal,
                                             roundSize = config.roundSize,
+                                            fontScale = config.fontScale,
+                                            hapticsEnabled = config.hapticsEnabled,
+                                            soundEnabled = config.soundEnabled,
                                             autoSpeak = config.autoSpeak,
                                             accentUs = config.accentUs,
                                             speechRate = config.speechRate,
+                                            examDateEpochMs = config.examDateEpochMs,
                                             reminderEnabled = config.reminderEnabled,
                                             reminderHour = config.reminderHour,
                                             onPaletteChange = { vm.setPalette(it) },
@@ -279,14 +401,17 @@ class MainActivity : ComponentActivity() {
                                             onModeChange = { vm.setMode(it) },
                                             onDailyGoalChange = { vm.setDailyGoal(it) },
                                             onRoundSizeChange = { vm.setRoundSize(it) },
+                                            onFontScaleChange = { vm.setFontScale(it) },
+                                            onHapticsChange = { vm.setHapticsEnabled(it) },
+                                            onSoundChange = { vm.setSoundEnabled(it) },
                                             onAutoSpeakChange = { vm.setAutoSpeak(it) },
                                             onAccentChange = { vm.setAccentUs(it) },
                                             onSpeechRateChange = { vm.setSpeechRate(it) },
+                                            onExamDaysChange = { vm.setExamDays(it) },
                                             onReminderToggle = { vm.setReminderEnabled(it) },
                                             onReminderHourChange = { vm.setReminderHour(it) },
                                             onBackupData = { backupSaveLauncher.launch("cike-backup.json") },
                                             onRestoreBackup = { backupRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                                            onImportBook = { importLauncher.launch(arrayOf("*/*")) },
                                             onResetProgress = { vm.resetProgress() }
                                         )
                                     }
@@ -322,6 +447,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    if (showAudioLoop) {
+                        val loopTitle = state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "待复习"
+                        val loopCards = state.roundCards.ifEmpty { state.allCards }
+                        AudioLoopDialog(
+                            title = loopTitle,
+                            cards = loopCards,
+                            onSpeakEn = speak,
+                            onSpeakZh = { zh -> speaker.speakZh(zh, config.speechRate) },
+                            onDismiss = { showAudioLoop = false }
+                        )
+                    }
+
                     if (showSplash) {
                         CikeSplashOverlay(
                             onHomeRevealStart = { homeRevealed = true },
@@ -343,6 +480,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         speaker.release()
+        fx.release()
         super.onDestroy()
     }
 }

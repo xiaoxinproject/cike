@@ -32,8 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.components.BookShelfCarousel
-import com.xiaoxin.cike.ui.components.HeatmapCard
-import com.xiaoxin.cike.ui.components.PaceSparklineCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.vocabSurface
 
@@ -45,18 +43,16 @@ fun HomeScreen(
     masteredCount: Int,
     wrongCount: Int,
     starredCount: Int,
-    todayReviews: Int,
-    streakDays: Int,
-    last7DaysPace: List<Float>,
-    dailyCounts70: List<Int>,
-    dailyGoal: Int,
+    pausedBookIds: Set<String>,
     onSelectBook: (String) -> Unit,
     onStartBookStudy: (String) -> Unit,
+    onStartAllDueStudy: () -> Unit,
     onDeleteBook: (String) -> Unit,
     onRenameBook: (String, String) -> Unit,
     onOpenWordList: (String) -> Unit,
     onOpenWrongBook: () -> Unit,
     onOpenStarredBook: () -> Unit,
+    onOpenAudioLoop: () -> Unit,
     onImportBook: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -91,25 +87,28 @@ fun HomeScreen(
                 text = "词刻",
                 style = TextStyle(color = t.ink, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             )
-            Box(
-                modifier = Modifier
-                    .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onImportBook() }
-                    .padding(horizontal = 16.dp, vertical = 9.dp)
-            ) {
-                BasicText(
-                    text = "+ 导入词书",
-                    style = TextStyle(color = t.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenAudioLoop() }
+                        .padding(horizontal = 13.dp, vertical = 9.dp)
+                ) {
+                    BasicText("磨耳朵", style = TextStyle(color = t.ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold))
+                }
+                Box(
+                    modifier = Modifier
+                        .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onImportBook() }
+                        .padding(horizontal = 15.dp, vertical = 9.dp)
+                ) {
+                    BasicText(
+                        text = "+ 导入词书",
+                        style = TextStyle(color = t.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    )
+                }
             }
         }
-
-        PaceSparklineCard(
-            title = "近 7 日复习",
-            primaryMetric = "$todayReviews / $dailyGoal",
-            subtitle = "待复习 $dueCount",
-            points = if (last7DaysPace.any { it > 0f }) last7DaysPace else List(7) { 0f }
-        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -128,8 +127,35 @@ fun HomeScreen(
             QuickChipTile("收藏本", "$starredCount 词", onOpenStarredBook, Modifier.weight(1f))
         }
 
-        // Primary "开始背词" card + Word List entry ABOVE the book shelf
+        // Cross-book mixed review entry
+        if (dueCount > 0 && books.size > 1) {
+            val hasCrossPaused = "cross_book_due" in pausedBookIds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(16.dp), useTonalFill = true)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onStartAllDueStudy() }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    BasicText("跨词书混合复习", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold))
+                    BasicText(
+                        text = if (hasCrossPaused) "有未完成的混合轮次" else "聚合全部到期单词 · $dueCount 待复习",
+                        style = TextStyle(color = t.muted, fontSize = 11.5.sp, fontFeatureSettings = "tnum")
+                    )
+                }
+                BasicText(
+                    text = if (hasCrossPaused) "继续 →" else "开练 →",
+                    style = TextStyle(color = t.accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+
+        // Primary "开始背词" / "继续背词" card + Word List entry ABOVE the book shelf
         if (activeBook != null) {
+            val hasPaused = activeBook.id in pausedBookIds
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -143,7 +169,7 @@ fun HomeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     BasicText(activeBook.title, style = TextStyle(color = t.onAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                     BasicText(
-                        text = "${activeBook.dueCount} 待复习 · 共 ${activeBook.totalCount} 词",
+                        text = if (hasPaused) "有未完成的本轮进度" else "${activeBook.dueCount} 待复习 · 共 ${activeBook.totalCount} 词",
                         style = TextStyle(color = t.onAccent.copy(alpha = 0.85f), fontSize = 12.5.sp, fontFeatureSettings = "tnum")
                     )
                 }
@@ -157,7 +183,10 @@ fun HomeScreen(
                     ) {
                         BasicText("词表", style = TextStyle(color = t.onAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
                     }
-                    BasicText("开始 →", style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText(
+                        text = if (hasPaused) "继续 →" else "开始 →",
+                        style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    )
                 }
             }
         }
@@ -213,9 +242,6 @@ fun HomeScreen(
                 onRenameBook = onRenameBook
             )
         }
-
-        // 10-week study calendar heatmap + streak days
-        HeatmapCard(dailyCounts70 = dailyCounts70, streakDays = streakDays)
 
         Spacer(Modifier.height(86.dp))
     }

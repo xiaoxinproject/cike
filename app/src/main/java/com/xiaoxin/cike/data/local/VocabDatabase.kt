@@ -36,7 +36,9 @@ data class WordCardEntity(
     val exampleEn: String,
     val chapter: String,
     val tagsJoined: String,
-    val isStarred: Boolean = false
+    val isStarred: Boolean = false,
+    val exampleZh: String = "",
+    val mnemonic: String = ""
 )
 
 @Serializable
@@ -50,7 +52,8 @@ data class WordProgressEntity(
     val dueAtEpochMs: Long = 0L,
     val errorCountTotal: Int = 0,
     val consecutiveCleanRounds: Int = 0,
-    val needsRequeueNextRound: Boolean = false
+    val needsRequeueNextRound: Boolean = false,
+    val avgResponseMs: Long = 0L
 )
 
 @Serializable
@@ -60,6 +63,28 @@ data class ReviewLogEntity(
     val keyHash: String,
     val rating: Int,
     val reviewedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "session_records")
+data class SessionRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookTitle: String,
+    val wordCount: Int,
+    val errorCount: Int,
+    val accuracyPct: Int,
+    val durationSec: Int,
+    val finishedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "confusion_pairs")
+data class ConfusionPairEntity(
+    @PrimaryKey val pairKey: String,
+    val keyA: String,
+    val keyB: String,
+    val wrongPicks: Int = 1,
+    val lastMissedAtMs: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -76,6 +101,9 @@ interface VocabDao {
     @Query("SELECT * FROM review_logs WHERE reviewedAtMs >= :sinceMs ORDER BY reviewedAtMs ASC")
     fun observeLogsSince(sinceMs: Long): Flow<List<ReviewLogEntity>>
 
+    @Query("SELECT * FROM session_records ORDER BY finishedAtMs DESC LIMIT :limit")
+    fun observeSessionRecords(limit: Int = 30): Flow<List<SessionRecordEntity>>
+
     @Query("SELECT * FROM word_books")
     suspend fun getAllBooksOnce(): List<WordBookEntity>
 
@@ -87,6 +115,9 @@ interface VocabDao {
 
     @Query("SELECT * FROM review_logs")
     suspend fun getAllLogsOnce(): List<ReviewLogEntity>
+
+    @Query("SELECT * FROM session_records ORDER BY finishedAtMs DESC")
+    suspend fun getAllSessionsOnce(): List<SessionRecordEntity>
 
     @Query("SELECT COUNT(*) FROM word_cards")
     suspend fun countCards(): Int
@@ -115,14 +146,35 @@ interface VocabDao {
     @Insert
     suspend fun insertLogs(logs: List<ReviewLogEntity>)
 
+    @Insert
+    suspend fun insertSessionRecord(record: SessionRecordEntity)
+
+    @Insert
+    suspend fun insertSessionRecords(records: List<SessionRecordEntity>)
+
     @Query("UPDATE word_books SET title = :title WHERE id = :bookId")
     suspend fun renameBook(bookId: String, title: String)
 
     @Query("UPDATE word_cards SET isStarred = :starred WHERE keyHash = :keyHash")
     suspend fun setCardStarred(keyHash: String, starred: Boolean)
 
+    @Query("UPDATE word_cards SET isStarred = :starred WHERE keyHash IN (:keys)")
+    suspend fun setCardsStarred(keys: List<String>, starred: Boolean)
+
+    @Query("UPDATE word_cards SET mnemonic = :mnemonic WHERE keyHash = :keyHash")
+    suspend fun updateCardMnemonic(keyHash: String, mnemonic: String)
+
     @Query("DELETE FROM word_cards WHERE keyHash = :keyHash")
     suspend fun deleteCard(keyHash: String)
+
+    @Query("DELETE FROM word_cards WHERE keyHash IN (:keys)")
+    suspend fun deleteCards(keys: List<String>)
+
+    @Query("DELETE FROM word_progress WHERE keyHash = :keyHash")
+    suspend fun deleteProgress(keyHash: String)
+
+    @Query("DELETE FROM word_progress WHERE keyHash IN (:keys)")
+    suspend fun deleteProgressBatch(keys: List<String>)
 
     @Query("DELETE FROM word_cards WHERE bookId = :bookId")
     suspend fun deleteCardsByBook(bookId: String)
@@ -141,6 +193,27 @@ interface VocabDao {
 
     @Query("DELETE FROM review_logs")
     suspend fun clearAllLogs()
+
+    @Query("SELECT * FROM confusion_pairs ORDER BY wrongPicks DESC, lastMissedAtMs DESC")
+    fun observeConfusionPairs(): Flow<List<ConfusionPairEntity>>
+
+    @Query("SELECT * FROM confusion_pairs WHERE pairKey = :pairKey LIMIT 1")
+    suspend fun getConfusionPair(pairKey: String): ConfusionPairEntity?
+
+    @Query("SELECT * FROM confusion_pairs")
+    suspend fun getAllConfusionPairsOnce(): List<ConfusionPairEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConfusionPair(pair: ConfusionPairEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConfusionPairs(pairs: List<ConfusionPairEntity>)
+
+    @Query("DELETE FROM confusion_pairs")
+    suspend fun clearAllConfusionPairs()
+
+    @Query("DELETE FROM session_records")
+    suspend fun clearAllSessionRecords()
 }
 
 @Database(
@@ -148,9 +221,11 @@ interface VocabDao {
         WordBookEntity::class,
         WordCardEntity::class,
         WordProgressEntity::class,
-        ReviewLogEntity::class
+        ReviewLogEntity::class,
+        SessionRecordEntity::class,
+        ConfusionPairEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class VocabDatabase : RoomDatabase() {
@@ -182,6 +257,8 @@ fun WordCardEntity.toDomain(progress: WordProgressEntity?): WordCard = WordCard(
     coreMeanings = coreMeaningsJoined.split("||").filter { it.isNotBlank() },
     explanation = explanation,
     exampleEn = exampleEn,
+    exampleZh = exampleZh,
+    mnemonic = mnemonic,
     chapter = chapter,
     tags = tagsJoined.split(",").filter { it.isNotBlank() },
     stability = progress?.stability ?: 0.0,
@@ -190,7 +267,8 @@ fun WordCardEntity.toDomain(progress: WordProgressEntity?): WordCard = WordCard(
     lapses = progress?.lapses ?: 0,
     dueAtEpochMs = progress?.dueAtEpochMs ?: 0L,
     isStarred = isStarred,
-    errorCountTotal = progress?.errorCountTotal ?: 0
+    errorCountTotal = progress?.errorCountTotal ?: 0,
+    avgResponseMs = progress?.avgResponseMs ?: 0L
 )
 
 fun WordCard.toEntity(bookId: String): WordCardEntity = WordCardEntity(
@@ -201,6 +279,8 @@ fun WordCard.toEntity(bookId: String): WordCardEntity = WordCardEntity(
     coreMeaningsJoined = coreMeanings.joinToString("||"),
     explanation = explanation,
     exampleEn = exampleEn,
+    exampleZh = exampleZh,
+    mnemonic = mnemonic,
     chapter = chapter,
     tagsJoined = tags.joinToString(","),
     isStarred = isStarred

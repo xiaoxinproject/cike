@@ -34,7 +34,7 @@ object XxtParser {
 
     fun bankToCards(bank: XxtBank, bookId: String = stableKeyHash(bank.title, "book")): List<WordCard> {
         return bank.questions.map { q ->
-            val chapter = q.chapter?.takeIf { it.isNotBlank() } ?: "默认单元"
+            val chapter = q.chapter.takeIf { it.isNotBlank() } ?: "默认单元"
             val lines = q.explanation.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val phonetic = lines.firstOrNull { it.startsWith("/") && it.endsWith("/") } ?: ""
             val exampleEn = lines.firstOrNull { it.startsWith("例:") || it.startsWith("Ex:") }

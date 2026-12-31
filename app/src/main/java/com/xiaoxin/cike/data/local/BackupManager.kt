@@ -6,12 +6,14 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class CikeBackupBundle(
-    val version: Int = 1,
+    val version: Int = 3,
     val exportedAtMs: Long = System.currentTimeMillis(),
     val books: List<WordBookEntity> = emptyList(),
     val cards: List<WordCardEntity> = emptyList(),
     val progress: List<WordProgressEntity> = emptyList(),
-    val logs: List<ReviewLogEntity> = emptyList()
+    val logs: List<ReviewLogEntity> = emptyList(),
+    val sessions: List<SessionRecordEntity> = emptyList(),
+    val confusionPairs: List<ConfusionPairEntity> = emptyList()
 )
 
 object BackupManager {
@@ -22,13 +24,17 @@ object BackupManager {
             books = dao.getAllBooksOnce(),
             cards = dao.getAllCardsOnce(),
             progress = dao.getAllProgressOnce(),
-            logs = dao.getAllLogsOnce()
+            logs = dao.getAllLogsOnce(),
+            sessions = dao.getAllSessionsOnce(),
+            confusionPairs = dao.getAllConfusionPairsOnce()
         )
         return json.encodeToString(bundle)
     }
 
     suspend fun restoreJson(dao: VocabDao, rawJson: String): Int {
         val bundle = json.decodeFromString<CikeBackupBundle>(rawJson)
+        dao.clearAllConfusionPairs()
+        dao.clearAllSessionRecords()
         dao.clearAllLogs()
         dao.clearAllProgress()
         dao.clearAllCards()
@@ -37,6 +43,8 @@ object BackupManager {
         if (bundle.cards.isNotEmpty()) dao.upsertCards(bundle.cards)
         if (bundle.progress.isNotEmpty()) dao.upsertProgressBatch(bundle.progress)
         if (bundle.logs.isNotEmpty()) dao.insertLogs(bundle.logs)
+        if (bundle.sessions.isNotEmpty()) dao.insertSessionRecords(bundle.sessions)
+        if (bundle.confusionPairs.isNotEmpty()) dao.upsertConfusionPairs(bundle.confusionPairs)
         return bundle.cards.size
     }
 }

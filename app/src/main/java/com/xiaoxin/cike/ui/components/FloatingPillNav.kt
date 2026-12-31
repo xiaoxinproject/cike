@@ -32,6 +32,7 @@ import com.xiaoxin.cike.ui.theme.vocabSurface
 
 enum class AppTab(val label: String) {
     HOME("主页"),
+    STATS("学情"),
     SETTINGS("设置")
 }
 
@@ -50,7 +51,7 @@ fun FloatingPillNav(
 
     BoxWithConstraints(
         modifier = modifier
-            .width(204.dp)
+            .width(268.dp)
             .height(52.dp)
             .vocabSurface(shape = RoundedCornerShape(999.dp))
             .padding(5.dp)

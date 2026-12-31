@@ -46,6 +46,15 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "cike_${System.nanoTime()}")
     }
 
+    fun speakZh(text: String, rate: Float = 1.0f) {
+        val clean = text.trim()
+        if (clean.isEmpty() || !ready) return
+        val res = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) return
+        tts.setSpeechRate(rate.coerceIn(0.6f, 1.5f))
+        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "cike_zh_${System.nanoTime()}")
+    }
+
     fun release() {
         runCatching {
             tts.stop()

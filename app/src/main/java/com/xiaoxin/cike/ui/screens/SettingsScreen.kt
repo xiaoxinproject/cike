@@ -78,24 +78,31 @@ fun SettingsScreen(
     mode: ThemeMode,
     dailyGoal: Int,
     roundSize: Int,
+    fontScale: Float,
+    hapticsEnabled: Boolean,
+    soundEnabled: Boolean,
     autoSpeak: Boolean,
     accentUs: Boolean,
     speechRate: Float,
     reminderEnabled: Boolean,
     reminderHour: Int,
+    examDateEpochMs: Long,
     onPaletteChange: (AppThemePalette) -> Unit,
     onMaterialChange: (AppMaterialStyle) -> Unit,
     onModeChange: (ThemeMode) -> Unit,
     onDailyGoalChange: (Int) -> Unit,
     onRoundSizeChange: (Int) -> Unit,
+    onFontScaleChange: (Float) -> Unit,
+    onHapticsChange: (Boolean) -> Unit,
+    onSoundChange: (Boolean) -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
     onAccentChange: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onReminderToggle: (Boolean) -> Unit,
     onReminderHourChange: (Int) -> Unit,
+    onExamDaysChange: (Int) -> Unit,
     onBackupData: () -> Unit,
     onRestoreBackup: () -> Unit,
-    onImportBook: () -> Unit,
     onResetProgress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -250,7 +257,48 @@ fun SettingsScreen(
                 onValueChange = onDailyGoalChange
             )
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText("单词字号", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold))
+                BasicText(
+                    text = "${(fontScale * 100).roundToInt()}%",
+                    style = TextStyle(color = t.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+                )
+            }
+            DottedTickSlider(
+                value = (fontScale * 100).roundToInt().coerceIn(85, 125),
+                min = 85,
+                max = 125,
+                step = 5,
+                onValueChange = { onFontScaleChange(it / 100f) }
+            )
+
             Box(modifier = Modifier.fillMaxWidth().height(0.8.dp).background(t.border))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onHapticsChange(!hapticsEnabled) },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText("触感反馈", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                AnimatedPillToggle(checked = hapticsEnabled)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSoundChange(!soundEnabled) },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText("答题音效", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                AnimatedPillToggle(checked = soundEnabled)
+            }
 
             Row(
                 modifier = Modifier
@@ -306,6 +354,41 @@ fun SettingsScreen(
                 BasicText("每日复习提醒", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
                 AnimatedPillToggle(checked = reminderEnabled)
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val daysLeft = if (examDateEpochMs > System.currentTimeMillis()) {
+                    ((examDateEpochMs - System.currentTimeMillis()) / 86_400_000L).toInt().coerceAtLeast(1)
+                } else 0
+                BasicText("考前目标", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
+                BasicText(
+                    text = if (daysLeft > 0) "剩 $daysLeft 天" else "未设置",
+                    style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to "关闭", 14 to "14天", 30 to "30天", 60 to "60天", 90 to "90天").forEach { (d, label) ->
+                    val currentDays = if (examDateEpochMs > System.currentTimeMillis()) {
+                        ((examDateEpochMs - System.currentTimeMillis()) / 86_400_000L).toInt()
+                    } else -1
+                    val sel = (d == 0 && examDateEpochMs <= 0L) || (d > 0 && currentDays in (d - 2)..(d + 2))
+                    Box(
+                        modifier = Modifier.weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (sel) t.accent else t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onExamDaysChange(d) }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(label, maxLines = 1, softWrap = false, style = TextStyle(color = if (sel) t.onAccent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxWidth().height(0.8.dp).background(t.border))
+
             if (reminderEnabled) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -344,17 +427,6 @@ fun SettingsScreen(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(t.surfaceTonal)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onImportBook() }
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                BasicText("+ 导入词书", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
-            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(t.surfaceTonal)
@@ -488,7 +560,7 @@ private fun MiniThemePreviewCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BasicText(
-                text = palette.displayName,
+                text = palette.label,
                 maxLines = 1,
                 softWrap = false,
                 style = TextStyle(color = textColor, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
@@ -594,54 +666,76 @@ private fun DottedTickSlider(
         return ((raw / step).roundToInt() * step).coerceIn(min, max)
     }
 
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val targetFraction = dragFraction ?: ((value - min).toFloat() / (max - min)).coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+        label = "slider-fraction"
+    )
+    val displayFraction = dragFraction ?: animatedFraction
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .height(28.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val fraction = ((value - min).toFloat() / (max - min)).coerceIn(0f, 1f)
-        val thumbOffsetDp by animateDpAsState(
-            targetValue = (maxWidth - 20.dp) * fraction,
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
-            label = "slider-thumb"
-        )
+        val thumbDp = 20.dp
+        val travelDp = (maxWidth - thumbDp).coerceAtLeast(1.dp)
+        val thumbPx = with(density) { thumbDp.toPx() }
+        val travelPx = with(density) { travelDp.toPx() }.coerceAtLeast(1f)
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp)
-                .pointerInput(min, max, step, widthPx) {
-                    detectTapGestures { offset -> onValueChange(snapFromFraction(offset.x / widthPx)) }
-                }
-                .pointerInput(min, max, step, widthPx) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        onValueChange(snapFromFraction(change.position.x / widthPx))
+                .pointerInput(min, max, step, thumbPx, travelPx) {
+                    detectTapGestures { offset ->
+                        val frac = ((offset.x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
+                        dragFraction = null
+                        onValueChange(snapFromFraction(frac))
                     }
+                }
+                .pointerInput(min, max, step, thumbPx, travelPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { start ->
+                            val frac = ((start.x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            onValueChange(snapFromFraction(frac))
+                        },
+                        onDragEnd = { dragFraction = null },
+                        onDragCancel = { dragFraction = null },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = ((change.position.x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            onValueChange(snapFromFraction(frac))
+                        }
+                    )
                 },
             contentAlignment = Alignment.CenterStart
         ) {
             Canvas(modifier = Modifier.fillMaxWidth().height(6.dp)) {
                 val r = size.height / 2f
+                val activeW = ((size.width - thumbPx) * displayFraction + thumbPx / 2f).coerceIn(0f, size.width)
                 drawRoundRect(color = t.border, size = size, cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r))
                 drawRoundRect(
                     color = t.accent,
-                    size = androidx.compose.ui.geometry.Size(size.width * fraction, size.height),
+                    size = androidx.compose.ui.geometry.Size(activeW, size.height),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
                 )
                 val dotCount = 7
                 for (i in 0 until dotCount) {
-                    val x = 8f + (size.width - 16f) * (i.toFloat() / (dotCount - 1))
+                    val x = thumbPx / 2f + (size.width - thumbPx) * (i.toFloat() / (dotCount - 1))
                     drawCircle(color = Color.White.copy(alpha = 0.65f), radius = 2.2f, center = Offset(x, size.height / 2f))
                 }
             }
 
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffsetDp)
-                    .size(20.dp)
+                    .offset(x = travelDp * displayFraction)
+                    .size(thumbDp)
                     .shadow(3.dp, CircleShape)
                     .clip(CircleShape)
                     .background(t.accent)

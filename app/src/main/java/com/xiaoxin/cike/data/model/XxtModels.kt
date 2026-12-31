@@ -30,6 +30,7 @@ data class XxtQuestion(
     val tags: List<String> = emptyList()
 )
 
+@Serializable
 data class WordCard(
     val keyHash: String,
     val word: String,
@@ -37,6 +38,8 @@ data class WordCard(
     val coreMeanings: List<String> = emptyList(),
     val explanation: String = "",
     val exampleEn: String = "",
+    val exampleZh: String = "",
+    val mnemonic: String = "",
     val chapter: String = "",
     val tags: List<String> = emptyList(),
     val stability: Double = 0.0,
@@ -45,7 +48,8 @@ data class WordCard(
     val lapses: Int = 0,
     val dueAtEpochMs: Long = 0L,
     val isStarred: Boolean = false,
-    val errorCountTotal: Int = 0
+    val errorCountTotal: Int = 0,
+    val avgResponseMs: Long = 0L
 )
 
 data class WordBookSummary(
