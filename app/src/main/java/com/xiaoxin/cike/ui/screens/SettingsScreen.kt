@@ -488,7 +488,7 @@ private fun MiniThemePreviewCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BasicText(
-                text = palette.label,
+                text = palette.displayName,
                 maxLines = 1,
                 softWrap = false,
                 style = TextStyle(color = textColor, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)

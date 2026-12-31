@@ -1,6 +1,5 @@
 package com.xiaoxin.cike.data.parser
 
-import com.xiaoxin.cike.data.model.QuestionType
 import com.xiaoxin.cike.data.model.WordCard
 import com.xiaoxin.cike.data.model.XxtBank
 import com.xiaoxin.cike.data.model.XxtBundle
@@ -62,7 +61,7 @@ object XxtParser {
             summary = summary,
             questions = cards.map { c ->
                 XxtQuestion(
-                    type = QuestionType.SHORT_ANSWER,
+                    type = "SHORT_ANSWER",
                     question = c.word,
                     options = emptyList(),
                     correctOptionIndices = emptyList(),
