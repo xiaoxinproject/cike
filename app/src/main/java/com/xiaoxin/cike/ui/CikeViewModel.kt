@@ -147,10 +147,10 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
         dao.upsertBook(WordBookEntity(coreId, "核心高频词", ""))
         dao.upsertCards(
             listOf(
-                WordCard(XxtParser.stableKeyHash("serendipity", "List 1", coreId), "serendipity", "/ˌser.ənˈdɪp.ə.ti/", listOf("缘分", "意外之喜"), "n. 缘分；意外发现珍奇事物的机缘", "Finding this quiet library was pure serendipity.", "List 1", listOf("高频", "雅思")),
-                WordCard(XxtParser.stableKeyHash("resilient", "List 1", coreId), "resilient", "/rɪˈzɪl.jənt/", listOf("有韧性的", "能迅速恢复的"), "adj. 有弹性的；能迅速恢复适应的", "Materials with high strength are more resilient.", "List 1", listOf("高频", "考研")),
-                WordCard(XxtParser.stableKeyHash("pragmatic", "List 1", coreId), "pragmatic", "/præɡˈmæt.ɪk/", listOf("务实的", "实用的"), "adj. 务实的；讲究实际的", "We took a pragmatic approach to the design.", "List 1", listOf("四六级", "考研")),
-                WordCard(XxtParser.stableKeyHash("ephemeral", "List 1", coreId), "ephemeral", "/ɪˈfem.ər.əl/", listOf("短暂的", "转瞬即逝的"), "adj. 短暂的；瞬息的", "Morning mist over the lake is ephemeral.", "List 1", listOf("雅思", "高频"))
+                WordCard(XxtParser.stableKeyHash("serendipity", "List 1", coreId), "serendipity", "/ˌser.ənˈdɪp.ə.ti/", listOf("缘分", "意外之喜"), "n. 缘分；意外发现珍奇事物的机缘", "Finding this quiet library was pure serendipity.", "", "List 1", listOf("高频", "雅思")),
+                WordCard(XxtParser.stableKeyHash("resilient", "List 1", coreId), "resilient", "/rɪˈzɪl.jənt/", listOf("有韧性的", "能迅速恢复的"), "adj. 有弹性的；能迅速恢复适应的", "Materials with high strength are more resilient.", "", "List 1", listOf("高频", "考研")),
+                WordCard(XxtParser.stableKeyHash("pragmatic", "List 1", coreId), "pragmatic", "/præɡˈmæt.ɪk/", listOf("务实的", "实用的"), "adj. 务实的；讲究实际的", "We took a pragmatic approach to the design.", "", "List 1", listOf("四六级", "考研")),
+                WordCard(XxtParser.stableKeyHash("ephemeral", "List 1", coreId), "ephemeral", "/ɪˈfem.ər.əl/", listOf("短暂的", "转瞬即逝的"), "adj. 短暂的；瞬息的", "Morning mist over the lake is ephemeral.", "", "List 1", listOf("雅思", "高频"))
             ).map { it.toEntity(coreId) }
         )
 
@@ -158,10 +158,10 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
         dao.upsertBook(WordBookEntity(writingId, "写作进阶词", ""))
         dao.upsertCards(
             listOf(
-                WordCard(XxtParser.stableKeyHash("coherent", "Unit 1", writingId), "coherent", "/koʊˈhɪr.ənt/", listOf("连贯的", "有条理的"), "adj. 连贯的；逻辑一致的", "She presented a clear and coherent plan.", "Unit 1", listOf("六级", "写作")),
-                WordCard(XxtParser.stableKeyHash("substantiate", "Unit 1", writingId), "substantiate", "/səbˈstæn.ʃi.eɪt/", listOf("证实", "证明"), "v. 证实；提供证据支持", "Please substantiate your argument with data.", "Unit 1", listOf("考研", "写作")),
-                WordCard(XxtParser.stableKeyHash("mitigate", "Unit 1", writingId), "mitigate", "/ˈmɪt.ɪ.ɡeɪt/", listOf("缓解", "减轻"), "v. 减轻；缓和负面影响", "New policies aim to mitigate urban traffic.", "Unit 1", listOf("雅思", "写作")),
-                WordCard(XxtParser.stableKeyHash("concise", "Unit 1", writingId), "concise", "/kənˈsaɪs/", listOf("简洁的", "简明的"), "adj. 简洁的；言简意赅的", "Keep the summary concise and direct.", "Unit 1", listOf("写作", "高频"))
+                WordCard(XxtParser.stableKeyHash("coherent", "Unit 1", writingId), "coherent", "/koʊˈhɪr.ənt/", listOf("连贯的", "有条理的"), "adj. 连贯的；逻辑一致的", "She presented a clear and coherent plan.", "", "Unit 1", listOf("六级", "写作")),
+                WordCard(XxtParser.stableKeyHash("substantiate", "Unit 1", writingId), "substantiate", "/səbˈstæn.ʃi.eɪt/", listOf("证实", "证明"), "v. 证实；提供证据支持", "Please substantiate your argument with data.", "", "Unit 1", listOf("考研", "写作")),
+                WordCard(XxtParser.stableKeyHash("mitigate", "Unit 1", writingId), "mitigate", "/ˈmɪt.ɪ.ɡeɪt/", listOf("缓解", "减轻"), "v. 减轻；缓和负面影响", "New policies aim to mitigate urban traffic.", "", "Unit 1", listOf("雅思", "写作")),
+                WordCard(XxtParser.stableKeyHash("concise", "Unit 1", writingId), "concise", "/kənˈsaɪs/", listOf("简洁的", "简明的"), "adj. 简洁的；言简意赅的", "Keep the summary concise and direct.", "", "Unit 1", listOf("写作", "高频"))
             ).map { it.toEntity(writingId) }
         )
     }
