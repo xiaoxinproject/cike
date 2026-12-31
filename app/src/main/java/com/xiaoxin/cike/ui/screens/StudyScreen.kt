@@ -1103,7 +1103,6 @@ private fun HistoryPeekCard(
     }
 }
 
-@Composable
 private enum class SpellingHintMode(val label: String) {
     SEQUENTIAL("逐字"),
     VOWELS("元音"),
@@ -1111,6 +1110,7 @@ private enum class SpellingHintMode(val label: String) {
     ENDS("首尾")
 }
 
+@Composable
 private fun MandatorySpellingCard(
     card: WordCard,
     onSpeak: (String) -> Unit,
