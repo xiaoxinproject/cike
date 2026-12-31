@@ -6,9 +6,15 @@ import android.content.pm.PackageManager
 
 /**
  * Crash-safe dynamic launcher icon switcher.
- * Always enables the target alias BEFORE disabling others so Android never sees 0 launcher entries.
+ *
+ * IMPORTANT: Only invoke this when the app is leaving the foreground (e.g. MainActivity.onStop()
+ * with !isChangingConfigurations). Disabling the active launcher <activity-alias> while the user
+ * is interacting in the foreground causes Android AMS / OEM ROMs to kill the app process.
  */
 object AppIconManager {
+    private const val PREFS_NAME = "cike_icon_state"
+    private const val KEY_APPLIED_PALETTE = "applied_palette"
+
     private val aliasMap = mapOf(
         AppThemePalette.EMERALD to "com.xiaoxin.cike.LauncherEmerald",
         AppThemePalette.COBALT to "com.xiaoxin.cike.LauncherCobalt",
@@ -19,13 +25,18 @@ object AppIconManager {
     )
 
     @Synchronized
-    fun switchIcon(context: Context, target: AppThemePalette) {
-        val pm = context.applicationContext.packageManager
-        val pkg = context.applicationContext.packageName
+    fun switchIconIfNeeded(context: Context, target: AppThemePalette) {
+        val appCtx = context.applicationContext
+        val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastApplied = sp.getString(KEY_APPLIED_PALETTE, null)
+        if (lastApplied == target.name) return
+
+        val pm = appCtx.packageManager
+        val pkg = appCtx.packageName
         val targetClass = aliasMap[target] ?: return
 
-        // Step 1: Enable target alias first
-        runCatching {
+        // Step 1: Enable the target alias BEFORE touching any other alias.
+        val enabledTarget = runCatching {
             val targetComp = ComponentName(pkg, targetClass)
             if (pm.getComponentEnabledSetting(targetComp) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(
@@ -34,14 +45,18 @@ object AppIconManager {
                     PackageManager.DONT_KILL_APP
                 )
             }
-        }.onFailure { return }
+            true
+        }.getOrDefault(false)
 
-        // Step 2: Disable all other aliases
+        if (!enabledTarget) return
+
+        // Step 2: Disable all other aliases only after target is safely enabled.
         aliasMap.forEach { (palette, className) ->
             if (palette != target) {
                 runCatching {
                     val comp = ComponentName(pkg, className)
-                    if (pm.getComponentEnabledSetting(comp) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    val state = pm.getComponentEnabledSetting(comp)
+                    if (state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
                         pm.setComponentEnabledSetting(
                             comp,
                             PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
@@ -51,5 +66,7 @@ object AppIconManager {
                 }
             }
         }
+
+        sp.edit().putString(KEY_APPLIED_PALETTE, target.name).apply()
     }
 }

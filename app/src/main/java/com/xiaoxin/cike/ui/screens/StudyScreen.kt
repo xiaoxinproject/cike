@@ -14,6 +14,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -232,6 +234,13 @@ private fun FlashcardContent(
         animationSpec = VocabMotion.CrispSpring,
         label = "card-drag"
     )
+    val cardInteraction = remember(card.keyHash) { MutableInteractionSource() }
+    val isCardPressed by cardInteraction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isCardPressed) 0.985f else 1f,
+        animationSpec = VocabMotion.CrispSpring,
+        label = "card-press-scale"
+    )
     val dragRatio = (abs(animatedDragX) / 220f).coerceIn(0f, 1f)
     val state = FsrsState(card.stability, card.difficulty, card.reps, card.lapses, 0.0, card.dueAtEpochMs)
 
@@ -297,13 +306,18 @@ private fun FlashcardContent(
                         )
                     }
                     .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
                         translationX = animatedDragX
                         rotationZ = (animatedDragX / 42f).coerceIn(-8f, 8f)
                         rotationY = flipAngle
                         cameraDistance = 12f * density
                     }
                     .vocabSurface(shape = RoundedCornerShape(26.dp))
-                    .clickable {
+                    .clickable(
+                        interactionSource = cardInteraction,
+                        indication = null
+                    ) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         revealed = !revealed
                     }
@@ -456,7 +470,7 @@ private fun ChoiceQuizContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .vocabSurface(shape = RoundedCornerShape(24.dp))
-                .clickable { onSpeak(card.word) }
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(card.word) }
                 .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -488,7 +502,7 @@ private fun ChoiceQuizContent(
                     .vocabSurface(shape = RoundedCornerShape(16.dp))
                     .background(bgColor, RoundedCornerShape(16.dp))
                     .border(if (borderColor != Color.Transparent) 1.5.dp else 0.dp, borderColor, RoundedCornerShape(16.dp))
-                    .clickable(enabled = pickedIndex == null) { pickedIndex = idx }
+                    .clickable(enabled = pickedIndex == null, interactionSource = remember { MutableInteractionSource() }, indication = null) { pickedIndex = idx }
                     .padding(horizontal = 18.dp, vertical = 15.dp)
             ) {
                 BasicText("${('A' + idx)}.  $label", style = TextStyle(color = t.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium))

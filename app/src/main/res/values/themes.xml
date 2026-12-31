@@ -1,3 +1,9 @@
 <resources>
     <style name="Theme.Cike" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.Cike.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#F7F9F8</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_emerald</item>
+        <item name="postSplashScreenTheme">@style/Theme.Cike</item>
+    </style>
 </resources>

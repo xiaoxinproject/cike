@@ -36,7 +36,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import com.xiaoxin.cike.ui.components.CikeSplashOverlay
 import com.xiaoxin.cike.domain.audio.TtsSpeaker
 import com.xiaoxin.cike.ui.CikeViewModel
 import com.xiaoxin.cike.ui.components.AppTab
@@ -54,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var speaker: TtsSpeaker
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         speaker = TtsSpeaker(this)
@@ -63,6 +69,8 @@ class MainActivity : ComponentActivity() {
             val state by vm.uiState.collectAsState()
             var activeTab by remember { mutableStateOf(AppTab.HOME) }
             var inStudySession by remember { mutableStateOf(false) }
+            var showSplash by remember { mutableStateOf(true) }
+            var homeRevealed by remember { mutableStateOf(false) }
 
             val importLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
@@ -90,12 +98,31 @@ class MainActivity : ComponentActivity() {
                     controller.isAppearanceLightNavigationBars = !t.isDark
                 }
 
+                val contentScale by animateFloatAsState(
+                    targetValue = if (homeRevealed) 1f else 0.98f,
+                    animationSpec = tween(920),
+                    label = "home-entrance-scale"
+                )
+                val contentAlpha by animateFloatAsState(
+                    targetValue = if (homeRevealed) 1f else 0.25f,
+                    animationSpec = tween(840),
+                    label = "home-entrance-alpha"
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .vocabBackdrop()
-                        .statusBarsPadding()
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .graphicsLayer {
+                                scaleX = contentScale
+                                scaleY = contentScale
+                                alpha = contentAlpha
+                            }
+                    ) {
                     if (inStudySession) {
                         val bookTitle = state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "复习"
                         StudyScreen(
@@ -183,13 +210,26 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    }
+
+                    if (showSplash) {
+                        CikeSplashOverlay(
+                            onHomeRevealStart = { homeRevealed = true },
+                            onFinished = {
+                                homeRevealed = true
+                                showSplash = false
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 
     override fun onStop() {
-        vm.flushPendingIconSwitch()
+        if (!isChangingConfigurations) {
+            vm.flushPendingIconSwitch()
+        }
         super.onStop()
     }
 
