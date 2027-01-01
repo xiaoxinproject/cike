@@ -401,6 +401,7 @@ fun AudioLoopDialog(
                         .height(34.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    Column {
                     AnimatedVisibility(
                         visible = pocketHint != null,
                         enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
@@ -420,6 +421,7 @@ fun AudioLoopDialog(
                                 style = TextStyle(color = Color(0xFF4FD4C5), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                             )
                         }
+                    }
                     }
                 }
 
