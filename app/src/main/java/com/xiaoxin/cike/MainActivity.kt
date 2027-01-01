@@ -488,7 +488,7 @@ class MainActivity : ComponentActivity() {
                                             onExamDaysChange = { vm.setExamDays(it) },
                                             onReminderToggle = { vm.setReminderEnabled(it) },
                                             onReminderHourChange = { vm.setReminderHour(it) },
-                                            appVersion = "1.6.1",
+                                            appVersion = "1.6.2",
                                             aiSummary = aiConfigs[activeAiPresetId]?.let { cfg ->
                                                 if (cfg.enabled) AiProviderPreset.fromId(cfg.presetId).label else "未启用"
                                             } ?: "未启用",
@@ -498,7 +498,7 @@ class MainActivity : ComponentActivity() {
                                                 if (!checkingUpdate) {
                                                     checkingUpdate = true
                                                     scope.launch {
-                                                        when (val res = UpdateChecker.checkForUpdate("1.6.1", selectedGitHubMirror)) {
+                                                        when (val res = UpdateChecker.checkForUpdate("1.6.2", selectedGitHubMirror)) {
                                                             is UpdateCheckResult.Success -> {
                                                                 updateDialogInfo = res.info
                                                             }

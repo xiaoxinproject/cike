@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.data.model.WordCard
 import kotlinx.coroutines.flow.Flow
@@ -242,6 +244,28 @@ abstract class VocabDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: VocabDatabase? = null
 
+        /**
+         * Preserves all user-imported wordbooks, cards, progress, logs, sessions, and confusion pairs
+         * when upgrading from Room v6 (v1.4.x) to v7 (v1.5.0+ / v1.6.x).
+         */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var hasIsSlashed = false
+                db.query("PRAGMA table_info(word_progress)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0 && cursor.getString(nameIdx) == "isSlashed") {
+                            hasIsSlashed = true
+                            break
+                        }
+                    }
+                }
+                if (!hasIsSlashed) {
+                    db.execSQL("ALTER TABLE word_progress ADD COLUMN isSlashed INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+        }
+
         fun getInstance(context: Context): VocabDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -249,7 +273,8 @@ abstract class VocabDatabase : RoomDatabase() {
                     VocabDatabase::class.java,
                     "cike_vocab.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_6_7)
+                    .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5)
                     .build()
                     .also { INSTANCE = it }
             }

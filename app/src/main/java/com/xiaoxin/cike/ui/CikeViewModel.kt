@@ -303,9 +303,18 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun seedStarterBooksIfEmpty() {
-        val existingBookIds = dao.getAllBooksOnce().map { it.id }.toSet()
+        val seedFlagKey = "starter_books_seeded_v1"
+        if (analyticsPrefs.getBoolean(seedFlagKey, false)) return
+
+        val existingBooks = dao.getAllBooksOnce()
+        if (existingBooks.isNotEmpty()) {
+            // Existing user upgrading from an older version: preserve their library and never re-inject starter books
+            analyticsPrefs.edit().putBoolean(seedFlagKey, true).apply()
+            return
+        }
+
+        // Truly fresh install with zero wordbooks
         suspend fun ensureBook(id: String, title: String, cards: List<WordCard>) {
-            if (id in existingBookIds) return
             dao.upsertBook(WordBookEntity(id, title, ""))
             dao.upsertCards(cards.map { it.toEntity(id) })
         }
@@ -385,6 +394,7 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
                 WordCard(XxtParser.stableKeyHash("unwind", "Day 1", dailyId), "unwind", "/ʌnˈwaɪnd/", listOf("放松", "解乏"), "v. 在忙碌后慢慢松弛下来", "A quiet walk helps me unwind after class.", "下课后安静地散散步能帮我放松下来。", "un(解开) + wind(缠绕) → 松开紧绷的弦", "Day 1", listOf("口语", "日常"))
             )
         )
+        analyticsPrefs.edit().putBoolean(seedFlagKey, true).apply()
     }
 
     fun selectBook(bookId: String) { activeBookId.value = bookId }
