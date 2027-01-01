@@ -10,7 +10,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -59,7 +64,30 @@ import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class ImportSourceMode { LOCAL, GITHUB, AI }
+private enum class ImportSourceMode { LOCAL, GITHUB, AI, ARTICLE }
+
+private val ENGLISH_STOPWORDS = setOf(
+    "this", "that", "with", "from", "they", "them", "their", "there", "where", "which",
+    "what", "when", "while", "will", "would", "could", "should", "have", "been", "were",
+    "also", "into", "than", "then", "some", "more", "most", "very", "just", "like",
+    "make", "made", "many", "much", "only", "other", "over", "such", "take", "time",
+    "your", "about", "after", "before", "because", "between", "both", "during", "each",
+    "even", "first", "good", "great", "here", "high", "however", "just", "know", "last",
+    "long", "look", "need", "next", "part", "people", "place", "same", "show", "since",
+    "still", "system", "through", "under", "used", "using", "want", "well", "work", "year",
+    "years", "does", "did", "done", "being", "both", "can", "cannot", "dont", "these", "those"
+)
+
+private fun extractCandidateWords(article: String, knownWords: Set<String>): List<String> {
+    val rx = Regex("\\b[A-Za-z]{4,20}\\b")
+    val knownLower = knownWords.map { it.lowercase() }.toSet()
+    return rx.findAll(article)
+        .map { it.value.lowercase() }
+        .filter { it !in ENGLISH_STOPWORDS && it !in knownLower }
+        .distinct()
+        .take(60)
+        .toList()
+}
 
 private fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return ""
@@ -76,6 +104,7 @@ private fun formatFileSize(bytes: Long): String {
  * - GitHub multi-source manager (default: https://github.com/xiaoxinproject/cike)
  *   with verified mirror acceleration and selective / batch import.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImportBookScreen(
     sources: List<GitHubSourceEntry>,
@@ -88,6 +117,7 @@ fun ImportBookScreen(
     onPickLocalFile: () -> Unit,
     aiConfig: AiProviderConfig = AiProviderConfig(),
     aiUsageStore: AiUsageStore? = null,
+    knownWords: Set<String> = emptySet(),
     onImportGeneratedBook: (title: String, items: List<AiGeneratedWordItem>, onDone: (Int) -> Unit) -> Unit = { _, _, cb -> cb(0) },
     onImportRawText: (rawText: String, onDone: (Int) -> Unit) -> Unit,
     onNotify: (String) -> Unit,
@@ -117,6 +147,12 @@ fun ImportBookScreen(
     var importingPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var importedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var articleTitle by remember { mutableStateOf("") }
+    var articleText by remember { mutableStateOf("") }
+    var extracted by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedWords by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var enriching by remember { mutableStateOf(false) }
+    var articleStatus by remember { mutableStateOf<String?>(null) }
 
     fun fetchPath(spec: GitHubRepoSpec, targetPath: String, autoEnterWordbook: Boolean = false) {
         loading = true
@@ -241,35 +277,217 @@ fun ImportBookScreen(
             Spacer(modifier = Modifier.size(width = 64.dp, height = 1.dp))
         }
 
-        // Source mode selector: GitHub Repo / Local / AI Generate
+        // Source mode selector: GitHub Repo / Local / AI Generate / Article Extract
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .edgeFadeHorizontal(leftFraction = 0.02f, rightFraction = 0.06f)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ImportModeCard(
                 title = "仓库获取",
                 subtitle = "多源镜像",
                 selected = mode == ImportSourceMode.GITHUB,
-                onClick = { mode = ImportSourceMode.GITHUB },
-                modifier = Modifier.weight(1f)
+                onClick = { mode = ImportSourceMode.GITHUB }
             )
             ImportModeCard(
                 title = "本地导入",
                 subtitle = ".cke 文件",
                 selected = mode == ImportSourceMode.LOCAL,
-                onClick = { mode = ImportSourceMode.LOCAL },
-                modifier = Modifier.weight(1f)
+                onClick = { mode = ImportSourceMode.LOCAL }
             )
             ImportModeCard(
                 title = "AI 生成",
                 subtitle = "主题定制",
                 selected = mode == ImportSourceMode.AI,
-                onClick = { mode = ImportSourceMode.AI },
-                modifier = Modifier.weight(1f)
+                onClick = { mode = ImportSourceMode.AI }
+            )
+            ImportModeCard(
+                title = "文章提词",
+                subtitle = "贴文建书",
+                selected = mode == ImportSourceMode.ARTICLE,
+                onClick = { mode = ImportSourceMode.ARTICLE }
             )
         }
 
-        if (mode == ImportSourceMode.AI) {
+        if (mode == ImportSourceMode.ARTICLE) {
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .edgeFadeVertical(topFraction = 0.02f, bottomFraction = 0.06f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .vocabSurface(shape = RoundedCornerShape(24.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BasicText("贴文章逆向提词", style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold))
+                    BasicText("粘贴英文文章或摘要，自动过滤停用词与已掌握/已斩词，一键生成专属 .cke 词书。", style = TextStyle(color = t.muted, fontSize = 12.5.sp, lineHeight = 18.sp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal).padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        BasicTextField(
+                            value = articleTitle,
+                            onValueChange = { articleTitle = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = t.ink, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(t.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (articleTitle.isEmpty()) BasicText("词书名称（如：经济学人阅读生词）", style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+                                inner()
+                            }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 210.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.surfaceTonal)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        BasicTextField(
+                            value = articleText,
+                            onValueChange = { articleText = it },
+                            textStyle = TextStyle(color = t.ink, fontSize = 13.sp, lineHeight = 19.sp),
+                            cursorBrush = SolidColor(t.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (articleText.isEmpty()) BasicText("在这里粘贴英文段落或摘要…", style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+                                inner()
+                            }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.accentTonal)
+                            .border(0.8.dp, t.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .clickable(enabled = articleText.isNotBlank(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                val list = extractCandidateWords(articleText, knownWords)
+                                extracted = list
+                                selectedWords = list.toSet()
+                                articleStatus = if (list.isEmpty()) "未发现新的候选生词（已自动排除常见词与已掌握词）" else "已提取 ${list.size} 个候选生词（点击标签可取消勾选）"
+                            }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText("提取生词", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+
+                if (extracted.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .vocabSurface(shape = RoundedCornerShape(22.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            BasicText("已选 ${selectedWords.size} / ${extracted.size} 词", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
+                            BasicText(
+                                text = if (selectedWords.size == extracted.size) "全不选" else "全选",
+                                style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    selectedWords = if (selectedWords.size == extracted.size) emptySet() else extracted.toSet()
+                                }
+                            )
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            extracted.forEach { w ->
+                                val sel = w in selectedWords
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (sel) t.accent else t.surfaceTonal)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                            selectedWords = if (sel) selectedWords - w else selectedWords + w
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    BasicText(w, maxLines = 1, softWrap = false, style = TextStyle(color = if (sel) t.onAccent else t.inkSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+                                }
+                            }
+                        }
+
+                        if (!articleStatus.isNullOrBlank()) {
+                            BasicText(articleStatus.orEmpty(), style = TextStyle(color = if (articleStatus!!.startsWith("失败")) t.again else t.muted, fontSize = 12.sp, lineHeight = 17.sp))
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(t.surfaceTonal)
+                                    .clickable(enabled = !enriching && selectedWords.isNotEmpty(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        val words = selectedWords.toList()
+                                        val titleStr = articleTitle.trim().ifBlank { "文章生词 ${words.size}词" }
+                                        val items = words.map { AiGeneratedWordItem(word = it, meaning = "待补全释义") }
+                                        onImportGeneratedBook(titleStr, items) { saved ->
+                                            articleStatus = if (saved > 0) "已保存 $saved 词为本地 .cke 词书" else "失败：写入异常"
+                                            if (saved > 0) onNotify("已生成词书：$titleStr")
+                                        }
+                                    }
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText("直接建书", maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(t.accent)
+                                    .clickable(enabled = !enriching && selectedWords.isNotEmpty(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        val words = selectedWords.take(30)
+                                        val titleStr = articleTitle.trim().ifBlank { "文章精读生词" }
+                                        enriching = true
+                                        articleStatus = "正在调用 AI 补全 ${words.size} 个单词的音标、释义与例句…"
+                                        scope.launch {
+                                            val topicPrompt = "严格围绕以下英文单词列表逐词补全音标、中文释义、例句和助记，不要增删单词：${words.joinToString(", ")}"
+                                            val res = AiClient.generateWordbookJson(aiConfig, aiUsageStore, topicPrompt, words.size, "文章精读")
+                                            res.onSuccess { list ->
+                                                onImportGeneratedBook(titleStr, list) { saved ->
+                                                    enriching = false
+                                                    articleStatus = if (saved > 0) "已 AI 补全并保存 $saved 词为 .cke 词书" else "失败：写入异常"
+                                                }
+                                            }.onFailure { err ->
+                                                enriching = false
+                                                articleStatus = "失败：${err.message ?: "请检查 AI 配置"}"
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(if (enriching) "补全中…" else "AI 补全并建书", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
+                            }
+                        }
+                    }
+                } else if (!articleStatus.isNullOrBlank()) {
+                    BasicText(articleStatus.orEmpty(), style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        } else if (mode == ImportSourceMode.AI) {
             var topic by remember { mutableStateOf("") }
             var level by remember { mutableStateOf("四六级") }
             var count by remember { mutableStateOf(20) }

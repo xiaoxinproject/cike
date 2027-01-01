@@ -2,6 +2,7 @@ package com.xiaoxin.cike.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordBookSummary
 import com.xiaoxin.cike.ui.components.BookShelfCarousel
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
 import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 
@@ -54,6 +56,10 @@ fun HomeScreen(
     onOpenWrongBook: () -> Unit,
     onOpenStarredBook: () -> Unit,
     onOpenAudioLoop: () -> Unit,
+    onOpenConstellation: () -> Unit = {},
+    onOpenBlindListen: () -> Unit = {},
+    onOpenCloze: () -> Unit = {},
+    onOpenAiPodcast: () -> Unit = {},
     onImportBook: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -127,6 +133,20 @@ fun HomeScreen(
         ) {
             QuickChipTile("错词本", "$wrongCount 词", onOpenWrongBook, Modifier.weight(1f))
             QuickChipTile("收藏本", "$starredCount 词", onOpenStarredBook, Modifier.weight(1f))
+        }
+
+        // Innovative practice modes strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .edgeFadeHorizontal(leftFraction = 0.02f, rightFraction = 0.08f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LabModePill("词根星座", "图谱", onOpenConstellation)
+            LabModePill("听音抓词", "盲听", onOpenBlindListen)
+            LabModePill("语境填空", "例句", onOpenCloze)
+            LabModePill("双语播客", "AI", onOpenAiPodcast)
         }
 
         // Cross-book mixed review entry
@@ -275,5 +295,21 @@ private fun QuickChipTile(title: String, subtitle: String, onClick: () -> Unit, 
     ) {
         BasicText(title, style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
         BasicText(subtitle, style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
+    }
+}
+
+@Composable
+private fun LabModePill(title: String, tag: String, onClick: () -> Unit) {
+    val t = LocalVocabTokens.current
+    Row(
+        modifier = Modifier
+            .vocabSurface(shape = RoundedCornerShape(999.dp), useTonalFill = true)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .padding(horizontal = 13.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(title, maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold))
+        BasicText(tag, maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
     }
 }

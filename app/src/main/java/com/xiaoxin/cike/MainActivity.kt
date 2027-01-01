@@ -55,6 +55,7 @@ import com.xiaoxin.cike.domain.audio.TtsSpeaker
 import com.xiaoxin.cike.system.WordCardShareHelper
 import com.xiaoxin.cike.ui.CikeViewModel
 import com.xiaoxin.cike.ui.components.AppTab
+import com.xiaoxin.cike.ui.components.AiPodcastDialog
 import com.xiaoxin.cike.ui.components.AudioLoopDialog
 import com.xiaoxin.cike.ui.components.CikeSplashOverlay
 import com.xiaoxin.cike.ui.components.FloatingPillNav
@@ -73,6 +74,9 @@ import com.xiaoxin.cike.data.remote.UpdateCheckResult
 import com.xiaoxin.cike.data.remote.UpdateChecker
 import com.xiaoxin.cike.data.remote.UpdateInfo
 import com.xiaoxin.cike.ui.screens.AiSettingsScreen
+import com.xiaoxin.cike.ui.screens.BlindListenScreen
+import com.xiaoxin.cike.ui.screens.ClozePracticeScreen
+import com.xiaoxin.cike.ui.screens.RootConstellationScreen
 import com.xiaoxin.cike.ui.screens.HomeScreen
 import com.xiaoxin.cike.ui.screens.ImportBookScreen
 import com.xiaoxin.cike.ui.screens.SettingsScreen
@@ -85,7 +89,7 @@ import com.xiaoxin.cike.ui.theme.vocabBackdrop
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
 
-private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK, IMPORT_BOOK, AI_SETTINGS }
+private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK, IMPORT_BOOK, AI_SETTINGS, CONSTELLATION, BLIND_LISTEN, CLOZE }
 
 class MainActivity : ComponentActivity() {
     private val vm: CikeViewModel by viewModels()
@@ -125,10 +129,12 @@ class MainActivity : ComponentActivity() {
             var homeRevealed by remember { mutableStateOf(false) }
             var pendingExportText by remember { mutableStateOf<String?>(null) }
             var showAudioLoop by remember { mutableStateOf(false) }
+            var showAiPodcast by remember { mutableStateOf(false) }
 
-            BackHandler(enabled = showSplash || showAudioLoop || subPage != SubPage.NONE || activeTab != AppTab.HOME) {
+            BackHandler(enabled = showSplash || showAudioLoop || showAiPodcast || subPage != SubPage.NONE || activeTab != AppTab.HOME) {
                 when {
                     showSplash -> { homeRevealed = true; showSplash = false }
+                    showAiPodcast -> showAiPodcast = false
                     showAudioLoop -> showAudioLoop = false
                     subPage != SubPage.NONE -> subPage = SubPage.NONE
                     activeTab != AppTab.HOME -> activeTab = AppTab.HOME
@@ -313,6 +319,10 @@ class MainActivity : ComponentActivity() {
                         onOpenWrongBook = { subPage = SubPage.WRONG_BOOK },
                         onOpenStarredBook = { subPage = SubPage.STARRED_BOOK },
                         onOpenAudioLoop = { showAudioLoop = true },
+                        onOpenConstellation = { subPage = SubPage.CONSTELLATION },
+                        onOpenBlindListen = { subPage = SubPage.BLIND_LISTEN },
+                        onOpenCloze = { subPage = SubPage.CLOZE },
+                        onOpenAiPodcast = { showAiPodcast = true },
                         onImportBook = { subPage = SubPage.IMPORT_BOOK }
                     )
                 }
@@ -341,6 +351,35 @@ class MainActivity : ComponentActivity() {
                                     onBack = { subPage = SubPage.NONE }
                                 )
                             }
+                            subPage == SubPage.CONSTELLATION -> {
+                                val poolCards = state.activeBookCards.ifEmpty { state.allCards }
+                                RootConstellationScreen(
+                                    cards = poolCards,
+                                    onSpeak = speak,
+                                    onBack = { subPage = SubPage.NONE }
+                                )
+                            }
+                            subPage == SubPage.BLIND_LISTEN -> {
+                                val drillCards = state.roundCards.ifEmpty { state.activeBookCards.ifEmpty { state.allCards } }
+                                val poolCards = state.allCards.ifEmpty { drillCards }
+                                BlindListenScreen(
+                                    cards = drillCards,
+                                    pool = poolCards,
+                                    onSpeak = speak,
+                                    onRecordOutcome = { key, ok, ms -> vm.recordOutcome(key, ok, ms) },
+                                    onRecordConfusion = { targetKey, wrongKey -> vm.recordConfusionPair(targetKey, wrongKey) },
+                                    onBack = { subPage = SubPage.NONE }
+                                )
+                            }
+                            subPage == SubPage.CLOZE -> {
+                                val drillCards = state.activeBookCards.ifEmpty { state.allCards }
+                                ClozePracticeScreen(
+                                    cards = drillCards,
+                                    onSpeak = speak,
+                                    onRecordOutcome = { key, ok, ms -> vm.recordOutcome(key, ok, ms) },
+                                    onBack = { subPage = SubPage.NONE }
+                                )
+                            }
                             subPage == SubPage.IMPORT_BOOK -> {
                                 ImportBookScreen(
                                     sources = gitHubSources,
@@ -353,6 +392,7 @@ class MainActivity : ComponentActivity() {
                                     onPickLocalFile = { importLauncher.launch(arrayOf("*/*")) },
                                     aiConfig = activeAiConfig,
                                     aiUsageStore = vm.aiUsageStore,
+                                    knownWords = state.allCards.filter { it.reps >= 2 || it.isSlashed }.map { it.word.lowercase() }.toSet(),
                                     onImportGeneratedBook = { tStr, list, cb ->
                                         vm.importGeneratedWordbook(tStr, list) { cnt ->
                                             vm.refreshAiUsage()
@@ -488,7 +528,7 @@ class MainActivity : ComponentActivity() {
                                             onExamDaysChange = { vm.setExamDays(it) },
                                             onReminderToggle = { vm.setReminderEnabled(it) },
                                             onReminderHourChange = { vm.setReminderHour(it) },
-                                            appVersion = "1.6.2",
+                                            appVersion = "1.7.0",
                                             aiSummary = aiConfigs[activeAiPresetId]?.let { cfg ->
                                                 if (cfg.enabled) AiProviderPreset.fromId(cfg.presetId).label else "未启用"
                                             } ?: "未启用",
@@ -498,7 +538,7 @@ class MainActivity : ComponentActivity() {
                                                 if (!checkingUpdate) {
                                                     checkingUpdate = true
                                                     scope.launch {
-                                                        when (val res = UpdateChecker.checkForUpdate("1.6.2", selectedGitHubMirror)) {
+                                                        when (val res = UpdateChecker.checkForUpdate("1.7.0", selectedGitHubMirror)) {
                                                             is UpdateCheckResult.Success -> {
                                                                 updateDialogInfo = res.info
                                                             }
@@ -547,6 +587,24 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    if (showAiPodcast) {
+                        val podTitle = state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "当前词库"
+                        val podCards = state.roundCards.ifEmpty { state.activeBookCards.ifEmpty { state.allCards } }
+                        AiPodcastDialog(
+                            title = podTitle,
+                            cards = podCards,
+                            aiConfig = activeAiConfig,
+                            usageStore = vm.aiUsageStore,
+                            onSpeakLine = { text, isSpeakerB ->
+                                speaker.speak(text, config.accentUs, if (isSpeakerB) config.speechRate * 0.94f else config.speechRate * 1.04f)
+                            },
+                            onDismiss = {
+                                vm.refreshAiUsage()
+                                showAiPodcast = false
+                            }
+                        )
+                    }
+
                     if (showAudioLoop) {
                         val loopTitle = state.books.firstOrNull { it.id == state.activeBookId }?.title ?: "待复习"
                         val loopCards = state.roundCards.ifEmpty { state.allCards }
@@ -555,6 +613,7 @@ class MainActivity : ComponentActivity() {
                             cards = loopCards,
                             onSpeakEn = speak,
                             onSpeakZh = { zh -> speaker.speakZh(zh, config.speechRate) },
+                            onMarkFuzzy = { keyHash -> vm.recordOutcome(keyHash, false, 0L) },
                             onDismiss = { showAudioLoop = false }
                         )
                     }
