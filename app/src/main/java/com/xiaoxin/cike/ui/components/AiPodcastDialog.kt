@@ -118,7 +118,7 @@ fun AiPodcastDialog(
         scope.launch {
             val words = cards.take(10).joinToString("、") { "${it.word}(${it.coreMeanings.firstOrNull().orEmpty()})" }
             val prompt = "请用以下单词写一段约 1 分钟、自然口语化的双人英文微播客对话（6-8 轮，用 A: 和 B: 开头），尽量覆盖所有词；对话结束后空一行再给出中文译文：\n$words"
-            when (val res = AiClient.chat(aiConfig, usageStore, prompt, maxTokensOverride = 850)) {
+            when (val res = AiClient.chat(aiConfig, usageStore, prompt, maxTokensOverride = 2500)) {
                 is AiTextResult.Success -> rawScript = res.text.replace("**", "")
                 is AiTextResult.Error -> errorMsg = res.message
             }

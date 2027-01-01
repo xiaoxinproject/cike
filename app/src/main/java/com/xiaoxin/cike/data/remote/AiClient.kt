@@ -12,6 +12,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -123,6 +125,64 @@ object AiClient {
         return (text.length / 2.6).toInt().coerceAtLeast(1)
     }
 
+    private fun stripThinkTags(raw: String): String {
+        var s = raw
+        // Remove closed <think>...</think> or <thinking>...</thinking> blocks
+        s = s.replace(Regex("(?is)<think>.*?</think>"), "")
+        s = s.replace(Regex("(?is)<thinking>.*?</thinking>"), "")
+        // If an unclosed <think> tag remains at the start, keep nothing after it
+        val openIdx = s.indexOf("<think>", ignoreCase = true)
+        if (openIdx >= 0) {
+            s = s.substring(0, openIdx)
+        }
+        return s.trim()
+    }
+
+    private fun extractMessageText(element: JsonElement?): String {
+        return when (element) {
+            is JsonPrimitive -> element.contentOrNull?.trim().orEmpty()
+            is JsonArray -> element.mapNotNull { part ->
+                val obj = part as? JsonObject ?: return@mapNotNull null
+                obj["text"]?.jsonPrimitive?.contentOrNull
+            }.joinToString("").trim()
+            else -> ""
+        }
+    }
+
+    private fun stripCodeFences(raw: String): String {
+        val trimmed = raw.trim()
+        val fenceMatch = Regex("""```(?:json)?\s*([\s\S]*?)\s*```""", RegexOption.IGNORE_CASE).find(trimmed)
+        if (fenceMatch != null) return fenceMatch.groupValues[1].trim()
+        return trimmed
+            .removePrefix("```json").removePrefix("```JSON").removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+    }
+
+    private fun parseWordItem(o: JsonObject): AiGeneratedWordItem? {
+        val w = o["word"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (w.isBlank()) return null
+        return AiGeneratedWordItem(
+            word = w,
+            phonetic = o["phonetic"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            meaning = o["meaning"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            exampleEn = o["exampleEn"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            exampleZh = o["exampleZh"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            mnemonic = o["mnemonic"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            chapter = o["chapter"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "List 1" }
+        )
+    }
+
+    private fun salvageWordItems(text: String): List<AiGeneratedWordItem> {
+        val objRegex = Regex("""\{[^{}]*"word"\s*:\s*"[^"]+"[^{}]*\}""")
+        return objRegex.findAll(text).mapNotNull { match ->
+            runCatching {
+                val obj = json.parseToJsonElement(match.value).jsonObject
+                parseWordItem(obj)
+            }.getOrNull()
+        }.toList()
+    }
+
     fun estimateCost(config: AiProviderConfig, promptTokens: Int, completionTokens: Int): Pair<Double, String> {
         val model = config.selectedModel.ifBlank { config.models.firstOrNull().orEmpty() }
         val price = config.prices[model]
@@ -150,10 +210,15 @@ object AiClient {
         }
 
         val sysPrompt = systemOverride?.takeIf { it.isNotBlank() } ?: config.systemPrompt
+        val effectiveMaxTokens = if (maxTokensOverride != null) {
+            maxOf(maxTokensOverride, config.maxTokens.coerceAtMost(8192)).coerceIn(64, 128000)
+        } else {
+            config.maxTokens.coerceIn(64, 128000)
+        }
         val reqBody = buildJsonObject {
             put("model", JsonPrimitive(model))
             put("temperature", JsonPrimitive(config.temperature.toDouble().coerceIn(0.0, 2.0)))
-            put("max_tokens", JsonPrimitive((maxTokensOverride ?: config.maxTokens).coerceIn(64, 8192)))
+            put("max_tokens", JsonPrimitive(effectiveMaxTokens))
             put("messages", buildJsonArray {
                 if (sysPrompt.isNotBlank()) {
                     add(buildJsonObject {
@@ -175,7 +240,7 @@ object AiClient {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 10000
-                readTimeout = 35000
+                readTimeout = 90000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Authorization", "Bearer ${config.apiKey.trim()}")
                 setRequestProperty("User-Agent", "Cike-Android-AI")
@@ -189,12 +254,22 @@ object AiClient {
                 return@runCatching AiTextResult.Error("HTTP $code：${raw.take(80).ifBlank { "请求失败" }}")
             }
             val root = json.parseToJsonElement(raw).jsonObject
-            val content = root["choices"]?.jsonArray
-                ?.firstOrNull()?.jsonObject
-                ?.get("message")?.jsonObject
-                ?.get("content")?.jsonPrimitive?.content?.trim().orEmpty()
+            val firstChoice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+            val finishReason = firstChoice?.get("finish_reason")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val messageObj = firstChoice?.get("message")?.jsonObject
+            val rawContent = extractMessageText(messageObj?.get("content"))
+            val content = stripThinkTags(rawContent)
+            val reasoningContent = extractMessageText(messageObj?.get("reasoning_content"))
             if (content.isBlank()) {
-                return@runCatching AiTextResult.Error("模型返回为空")
+                val hint = when {
+                    finishReason == "length" ->
+                        "输出已达 Token 上限（未产出正文，可能被思考过程耗尽），请在 AI 设置中调大最大生成 Token"
+                    reasoningContent.isNotBlank() ->
+                        "模型仅返回了思考过程而未输出正文，请调大最大生成 Token 或换用非推理模型"
+                    else ->
+                        "模型返回为空"
+                }
+                return@runCatching AiTextResult.Error(hint)
             }
             val usageObj = root["usage"]?.jsonObject
             val promptTokens = usageObj?.get("prompt_tokens")?.jsonPrimitive?.intOrNull
@@ -273,7 +348,7 @@ object AiClient {
     ): AiTextResult {
         val listStr = cards.take(10).joinToString("；") { "${it.word}(${it.coreMeanings.firstOrNull() ?: ""})" }
         val prompt = "请用以下单词串成一篇约 110 词、自然有趣的英文短文，并用 **加粗** 标出这些目标词，随后空一行附上流畅中文译文：\n$listStr"
-        return chat(config, usageStore, prompt, maxTokensOverride = 700)
+        return chat(config, usageStore, prompt, maxTokensOverride = 2048)
     }
 
     suspend fun critiqueSentence(
@@ -315,38 +390,47 @@ object AiClient {
     ): Result<List<AiGeneratedWordItem>> {
         val prompt = """请围绕主题「$topic」（难度/场景：$level）生成 $count 个高质量英文单词，严格只输出 JSON 数组，不要包含 markdown 代码块或其他文字。格式如下：
 [{"word":"example","phonetic":"/ɪɡˈzæmpəl/","meaning":"n. 例子","exampleEn":"This is an example.","exampleZh":"这是一个例子。","mnemonic":"词根联想","chapter":"List 1"}]"""
-        return when (val res = chat(config, usageStore, prompt, maxTokensOverride = (count * 120).coerceIn(800, 4096))) {
+        return when (val res = chat(config, usageStore, prompt, maxTokensOverride = (count * 240).coerceIn(2048, 8192))) {
             is AiTextResult.Success -> {
-                val stripped = res.text
-                    .removePrefix("```json").removePrefix("```")
-                    .removeSuffix("```")
-                    .trim()
+                val stripped = stripCodeFences(stripThinkTags(res.text))
+                // 1) Try direct JSON object wrapper (e.g. {"words": [...]}) or array
+                val directList = runCatching {
+                    when (val parsed = json.parseToJsonElement(stripped)) {
+                        is JsonArray -> parsed.mapNotNull { (it as? JsonObject)?.let(::parseWordItem) }
+                        is JsonObject -> {
+                            val arr = listOf("words", "items", "data", "vocabulary", "list")
+                                .firstNotNullOfOrNull { key -> parsed[key] as? JsonArray }
+                                ?: parsed.values.firstOrNull { it is JsonArray } as? JsonArray
+                            arr?.mapNotNull { (it as? JsonObject)?.let(::parseWordItem) }.orEmpty()
+                        }
+                        else -> emptyList()
+                    }
+                }.getOrNull().orEmpty()
+                if (directList.isNotEmpty()) return Result.success(directList)
+
+                // 2) Try slicing between first '[' and last ']'
                 val startIdx = stripped.indexOf('[')
                 val endIdx = stripped.lastIndexOf(']')
-                if (startIdx < 0 || endIdx <= startIdx) {
-                    return Result.failure(IllegalStateException("AI 返回的词书不是有效 JSON 数组"))
+                if (startIdx >= 0 && endIdx > startIdx) {
+                    val slice = stripped.substring(startIdx, endIdx + 1)
+                    val slicedList = runCatching {
+                        json.parseToJsonElement(slice).jsonArray
+                            .mapNotNull { (it as? JsonObject)?.let(::parseWordItem) }
+                    }.getOrNull().orEmpty()
+                    if (slicedList.isNotEmpty()) return Result.success(slicedList)
                 }
-                val slice = stripped.substring(startIdx, endIdx + 1)
-                runCatching {
-                    val arr = json.parseToJsonElement(slice).jsonArray
-                    arr.mapNotNull { el ->
-                        val o = el as? JsonObject ?: return@mapNotNull null
-                        val w = o["word"]?.jsonPrimitive?.content?.trim().orEmpty()
-                        if (w.isBlank()) return@mapNotNull null
-                        AiGeneratedWordItem(
-                            word = w,
-                            phonetic = o["phonetic"]?.jsonPrimitive?.content?.trim().orEmpty(),
-                            meaning = o["meaning"]?.jsonPrimitive?.content?.trim().orEmpty(),
-                            exampleEn = o["exampleEn"]?.jsonPrimitive?.content?.trim().orEmpty(),
-                            exampleZh = o["exampleZh"]?.jsonPrimitive?.content?.trim().orEmpty(),
-                            mnemonic = o["mnemonic"]?.jsonPrimitive?.content?.trim().orEmpty(),
-                            chapter = o["chapter"]?.jsonPrimitive?.content?.trim().orEmpty().ifBlank { "List 1" }
-                        )
-                    }
-                }.mapCatching { list ->
-                    if (list.isEmpty()) throw IllegalStateException("未解析到任何有效词条")
-                    list
+
+                // 3) Fallback: salvage complete word objects even if the array was truncated
+                val salvaged = salvageWordItems(stripped)
+                if (salvaged.isNotEmpty()) return Result.success(salvaged)
+
+                val preview = stripped.replace('\n', ' ').take(48)
+                val msg = if (preview.isBlank()) {
+                    "AI 返回的词书为空，请检查模型或调大最大生成 Token"
+                } else {
+                    "AI 返回的词书不是有效 JSON 数组（片段：$preview…）"
                 }
+                Result.failure(IllegalStateException(msg))
             }
             is AiTextResult.Error -> Result.failure(IllegalStateException(res.message))
         }

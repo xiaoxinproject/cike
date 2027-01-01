@@ -102,7 +102,7 @@ fun SettingsScreen(
     onReminderToggle: (Boolean) -> Unit,
     onReminderHourChange: (Int) -> Unit,
     onExamDaysChange: (Int) -> Unit,
-    appVersion: String = "1.7.1",
+    appVersion: String = "1.7.2",
     aiSummary: String = "未启用",
     checkingUpdate: Boolean = false,
     onOpenAiSettings: () -> Unit = {},

@@ -91,10 +91,7 @@ fun AiSettingsScreen(
     var currentId by remember(activePresetId, configs.keys) {
         mutableStateOf(if (activePresetId in configs) activePresetId else configs.keys.firstOrNull() ?: AiProviderPreset.DEEPSEEK.id)
     }
-    var showApiKey by remember { mutableStateOf(false) }
-    var fetchingModels by remember { mutableStateOf(false) }
-    var testingPing by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+
     var manualModelInput by remember { mutableStateOf("") }
     var showModelPicker by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
@@ -230,7 +227,6 @@ fun AiSettingsScreen(
                             .border(if (isActive) 1.2.dp else 0.7.dp, rowBorder, RoundedCornerShape(15.dp))
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 currentId = id
-                                statusMessage = null
                                 onUpdateConfigs(draftMap, id)
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -298,95 +294,6 @@ fun AiSettingsScreen(
                 }
             }
 
-            // 2. Active provider endpoint, key & model fetching
-            Column(
-                modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("接口凭证 · ${current.providerName}", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
-                    BasicText(current.defaultCurrency, style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold))
-                }
-                AiInputBox(
-                    label = "Base URL",
-                    value = current.baseUrl,
-                    placeholder = "https://api.deepseek.com/v1",
-                    onValueChange = { v -> patchCurrent { it.copy(baseUrl = v) } }
-                )
-                AiInputBox(
-                    label = "API Key",
-                    value = current.apiKey,
-                    placeholder = "sk-...",
-                    isPassword = !showApiKey,
-                    trailingText = if (showApiKey) "隐藏" else "显示",
-                    onTrailingClick = { showApiKey = !showApiKey },
-                    onValueChange = { v -> patchCurrent { it.copy(apiKey = v) } }
-                )
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(t.accentTonal)
-                            .clickable(enabled = !fetchingModels, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                fetchingModels = true
-                                statusMessage = "正在拉取模型列表…"
-                                scope.launch {
-                                    when (val res = AiConfigStore.fetchModels(current)) {
-                                        is AiFetchResult.Success -> {
-                                            val merged = (res.models + current.models).distinct()
-                                            val nextSelected = current.selectedModel.takeIf { it in merged } ?: merged.firstOrNull().orEmpty()
-                                            val nextEnabled = current.enabledModels.ifEmpty { if (nextSelected.isNotBlank()) listOf(nextSelected) else emptyList() }
-                                            patchCurrent { it.copy(models = merged, selectedModel = nextSelected, enabledModels = nextEnabled) }
-                                            statusMessage = "已拉取 ${res.models.size} 个模型（${res.latencyMs}ms）"
-                                            modelSearchQuery = ""
-                                            showModelPicker = true
-                                        }
-                                        is AiFetchResult.Error -> {
-                                            statusMessage = "拉取失败：${res.message}"
-                                        }
-                                    }
-                                    fetchingModels = false
-                                }
-                            }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BasicText(if (fetchingModels) "拉取中…" else "自动拉取模型", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(t.accent)
-                            .clickable(enabled = !testingPing, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                testingPing = true
-                                statusMessage = "正在测试连通性…"
-                                scope.launch {
-                                    when (val res = AiConfigStore.testConnection(current)) {
-                                        is AiPingResult.Success -> statusMessage = "成功（${res.latencyMs}ms）· ${res.detail}"
-                                        is AiPingResult.Error -> statusMessage = "测试失败：${res.message}"
-                                    }
-                                    testingPing = false
-                                }
-                            }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BasicText(if (testingPing) "测试中…" else "测试连通性", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold))
-                    }
-                }
-                if (!statusMessage.isNullOrBlank()) {
-                    BasicText(
-                        text = statusMessage.orEmpty(),
-                        style = TextStyle(color = if (statusMessage!!.contains("失败")) t.again else t.accent, fontSize = 11.5.sp, lineHeight = 16.sp)
-                    )
-                }
-            }
-
             // 3. Per-provider, per-model independent pricing cards
             Column(
                 modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
@@ -450,7 +357,7 @@ fun AiSettingsScreen(
                 }
 
                 if (selectedModels.isEmpty()) {
-                    BasicText("暂未勾选模型，点击右上角「管理模型」或上方「自动拉取模型」添加。", style = TextStyle(color = t.muted, fontSize = 12.sp))
+                    BasicText("暂未勾选模型，点击上方服务商右侧「编辑 → 自动拉取模型」或右上角「管理模型」添加。", style = TextStyle(color = t.muted, fontSize = 12.sp))
                 } else {
                     selectedModels.forEach { modelId ->
                         val isDefault = modelId == current.selectedModel
@@ -755,7 +662,7 @@ fun AiSettingsScreen(
         }
     }
 
-    // Provider Add / Edit Dialog (substantive edit persisted to store)
+    // Provider Add / Edit Dialog (credentials, auto-fetch models, test ping, persisted on Save)
     if (editingProviderId != null) {
         val isNew = editingProviderId == "__new__"
         val existing = if (isNew) {
@@ -777,22 +684,151 @@ fun AiSettingsScreen(
         var name by remember(editingProviderId) { mutableStateOf(existing.providerName) }
         var baseUrl by remember(editingProviderId) { mutableStateOf(existing.baseUrl) }
         var apiKey by remember(editingProviderId) { mutableStateOf(existing.apiKey) }
+        var showKey by remember(editingProviderId) { mutableStateOf(false) }
         var currency by remember(editingProviderId) { mutableStateOf(existing.defaultCurrency) }
         var maxTokStr by remember(editingProviderId) { mutableStateOf(existing.maxTokens.toString()) }
         var enabledFlag by remember(editingProviderId) { mutableStateOf(existing.enabled) }
+        var draftModels by remember(editingProviderId) { mutableStateOf(existing.models) }
+        var draftEnabledModels by remember(editingProviderId) { mutableStateOf(existing.enabledModels) }
+        var draftSelectedModel by remember(editingProviderId) { mutableStateOf(existing.selectedModel) }
+        var draftPrices by remember(editingProviderId) { mutableStateOf(existing.prices) }
+        var dialogFetching by remember(editingProviderId) { mutableStateOf(false) }
+        var dialogTesting by remember(editingProviderId) { mutableStateOf(false) }
+        var dialogStatus by remember(editingProviderId) { mutableStateOf<String?>(null) }
+
+        fun buildTempConfig(): AiProviderConfig = existing.copy(
+            providerName = name.trim().ifBlank { "自定义服务商" },
+            baseUrl = baseUrl.trim(),
+            apiKey = apiKey.trim(),
+            defaultCurrency = currency,
+            maxTokens = maxTokStr.toIntOrNull()?.coerceIn(64, MAX_TOKENS_LIMIT) ?: existing.maxTokens,
+            enabled = enabledFlag,
+            models = draftModels,
+            enabledModels = draftEnabledModels,
+            selectedModel = draftSelectedModel,
+            prices = draftPrices
+        )
 
         Dialog(onDismissRequest = { editingProviderId = null }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 620.dp)
                     .vocabSurface(shape = RoundedCornerShape(24.dp), isModal = true)
+                    .imePadding()
+                    .edgeFadeVertical(topFraction = 0.02f, bottomFraction = 0.06f)
+                    .verticalScroll(rememberScrollState())
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 BasicText(if (isNew) "新增服务商" else "编辑服务商", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                 AiInputBox(label = "名称", value = name, placeholder = "如：My OneAPI / 硅基流动", onValueChange = { name = it })
                 AiInputBox(label = "Base URL", value = baseUrl, placeholder = "https://api.example.com/v1", onValueChange = { baseUrl = it })
-                AiInputBox(label = "API Key", value = apiKey, placeholder = "sk-...", onValueChange = { apiKey = it })
+                AiInputBox(
+                    label = "API Key",
+                    value = apiKey,
+                    placeholder = "sk-...",
+                    isPassword = !showKey,
+                    trailingText = if (showKey) "隐藏" else "显示",
+                    onTrailingClick = { showKey = !showKey },
+                    onValueChange = { apiKey = it }
+                )
+
+                // In-dialog Auto-fetch Models & Test Connection
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.accentTonal)
+                            .clickable(enabled = !dialogFetching, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                dialogFetching = true
+                                dialogStatus = "正在拉取模型列表…"
+                                val temp = buildTempConfig()
+                                scope.launch {
+                                    when (val res = AiConfigStore.fetchModels(temp)) {
+                                        is AiFetchResult.Success -> {
+                                            val merged = (res.models + draftModels).distinct()
+                                            val nextSelected = draftSelectedModel.takeIf { it in merged } ?: merged.firstOrNull().orEmpty()
+                                            val nextEnabled = draftEnabledModels.ifEmpty {
+                                                if (nextSelected.isNotBlank()) listOf(nextSelected) else emptyList()
+                                            }
+                                            draftModels = merged
+                                            draftSelectedModel = nextSelected
+                                            draftEnabledModels = nextEnabled
+                                            draftPrices = draftPrices.toMutableMap().apply {
+                                                nextEnabled.forEach { m ->
+                                                    putIfAbsent(m, AiModelPrice(modelId = m, currency = currency))
+                                                }
+                                            }
+                                            dialogStatus = "已拉取 ${res.models.size} 个模型（${res.latencyMs}ms），点击「保存」生效"
+                                        }
+                                        is AiFetchResult.Error -> {
+                                            dialogStatus = "拉取失败：${res.message}"
+                                        }
+                                    }
+                                    dialogFetching = false
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(if (dialogFetching) "拉取中…" else "自动拉取模型", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.surfaceTonal)
+                            .border(0.8.dp, t.border, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !dialogTesting, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                dialogTesting = true
+                                dialogStatus = "正在测试连通性…"
+                                val temp = buildTempConfig()
+                                scope.launch {
+                                    when (val res = AiConfigStore.testConnection(temp)) {
+                                        is AiPingResult.Success -> dialogStatus = "成功（${res.latencyMs}ms）· ${res.detail}"
+                                        is AiPingResult.Error -> dialogStatus = "测试失败：${res.message}"
+                                    }
+                                    dialogTesting = false
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(if (dialogTesting) "测试中…" else "测试连通性", maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+
+                if (!dialogStatus.isNullOrBlank()) {
+                    BasicText(
+                        text = dialogStatus.orEmpty(),
+                        style = TextStyle(color = if (dialogStatus!!.contains("失败")) t.again else t.accent, fontSize = 11.5.sp, lineHeight = 16.sp)
+                    )
+                }
+
+                if (draftModels.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.surfaceTonal)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            text = "模型列表：${draftModels.size} 个（默认：${draftSelectedModel.ifBlank { "未选" }}）",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(color = t.inkSecondary, fontSize = 11.5.sp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                     Box(modifier = Modifier.weight(1f)) {
                         AiInputBox(label = "Max Tokens (≤128000)", value = maxTokStr, placeholder = "4096", onValueChange = { maxTokStr = it })
@@ -832,21 +868,12 @@ fun AiSettingsScreen(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 val targetId = existing.presetId
-                                val savedName = name.trim().ifBlank { "自定义服务商" }
-                                val savedMaxTok = maxTokStr.toIntOrNull()?.coerceIn(64, MAX_TOKENS_LIMIT) ?: existing.maxTokens
-                                val updated = existing.copy(
-                                    providerName = savedName,
-                                    baseUrl = baseUrl.trim(),
-                                    apiKey = apiKey.trim(),
-                                    defaultCurrency = currency,
-                                    maxTokens = savedMaxTok,
-                                    enabled = enabledFlag
-                                )
+                                val updated = buildTempConfig()
                                 val nextMap = draftMap + (targetId to updated)
                                 draftMap = nextMap
                                 if (isNew) currentId = targetId
                                 onUpdateConfigs(nextMap, currentId)
-                                onNotify(if (isNew) "已新增服务商：$savedName" else "已保存修改：$savedName")
+                                onNotify(if (isNew) "已新增服务商：${updated.providerName}" else "已保存修改：${updated.providerName}（${updated.models.size} 模型）")
                                 editingProviderId = null
                             }
                             .padding(vertical = 10.dp),
