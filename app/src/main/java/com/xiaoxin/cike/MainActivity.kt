@@ -88,6 +88,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val config by vm.appConfig.collectAsState()
             val state by vm.uiState.collectAsState()
+            val gitHubSources by vm.gitHubSources.collectAsState()
+            val activeGitHubSourceId by vm.activeGitHubSourceId.collectAsState()
+            val selectedGitHubMirror by vm.selectedGitHubMirror.collectAsState()
             val scope = rememberCoroutineScope()
             val isTabletLandscape = LocalConfiguration.current.screenWidthDp >= 720
 
@@ -303,8 +306,13 @@ class MainActivity : ComponentActivity() {
                             inStudySession && !isTabletLandscape -> studyOverlay()
                             subPage == SubPage.IMPORT_BOOK -> {
                                 ImportBookScreen(
-                                    savedRepoInput = vm.getSavedGitHubRepo(),
-                                    onSaveRepoInput = { vm.saveGitHubRepo(it) },
+                                    sources = gitHubSources,
+                                    activeSourceId = activeGitHubSourceId,
+                                    selectedMirror = selectedGitHubMirror,
+                                    onSelectSource = { vm.selectGitHubSource(it) },
+                                    onAddSource = { name, url, branch -> vm.addGitHubSource(name, url, branch) },
+                                    onDeleteSource = { vm.deleteGitHubSource(it) },
+                                    onSelectMirror = { vm.selectGitHubMirror(it) },
                                     onPickLocalFile = { importLauncher.launch(arrayOf("*/*")) },
                                     onImportRawText = { raw, onDone -> vm.importWordbookText(raw, onDone) },
                                     onNotify = { vm.notifyBanner(it) },

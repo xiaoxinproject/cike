@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,19 +13,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,9 +44,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.remote.GitHubBookItem
+import com.xiaoxin.cike.data.remote.GitHubMirror
 import com.xiaoxin.cike.data.remote.GitHubRepoSpec
+import com.xiaoxin.cike.data.remote.GitHubSourceEntry
 import com.xiaoxin.cike.data.remote.GitHubWordbookClient
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
+import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
 import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
@@ -54,22 +59,28 @@ private enum class ImportSourceMode { LOCAL, GITHUB }
 
 private fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return ""
-    return if (bytes < 1024L) {
-        "${bytes} B"
-    } else {
-        String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 }
 
 /**
  * Secondary screen for importing wordbooks:
- * - Local file import (.xxt / .json / xxtk-bundle)
- * - GitHub repository browser with single-tap or batch selective import
+ * - Local file import (.cke / .xxt / .json / xxtk-bundle)
+ * - GitHub multi-source manager (default: https://github.com/xiaoxinproject/cike)
+ *   with verified mirror acceleration and selective / batch import.
  */
 @Composable
 fun ImportBookScreen(
-    savedRepoInput: String,
-    onSaveRepoInput: (String) -> Unit,
+    sources: List<GitHubSourceEntry>,
+    activeSourceId: String,
+    selectedMirror: GitHubMirror,
+    onSelectSource: (String) -> Unit,
+    onAddSource: (name: String, url: String, branch: String) -> Unit,
+    onDeleteSource: (String) -> Unit,
+    onSelectMirror: (GitHubMirror) -> Unit,
     onPickLocalFile: () -> Unit,
     onImportRawText: (rawText: String, onDone: (Int) -> Unit) -> Unit,
     onNotify: (String) -> Unit,
@@ -79,10 +90,19 @@ fun ImportBookScreen(
     val t = LocalVocabTokens.current
     val scope = rememberCoroutineScope()
 
-    var mode by remember { mutableStateOf(ImportSourceMode.LOCAL) }
-    var repoInput by remember { mutableStateOf(savedRepoInput) }
-    var branchInput by remember { mutableStateOf("") }
+    val effectiveSources = remember(sources) {
+        sources.ifEmpty { listOf(GitHubWordbookClient.DEFAULT_SOURCE) }
+    }
+    val activeSource = effectiveSources.firstOrNull { it.id == activeSourceId } ?: effectiveSources.first()
+
+    var mode by remember { mutableStateOf(ImportSourceMode.GITHUB) }
+    var showAddForm by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newUrl by remember { mutableStateOf("") }
+    var newBranch by remember { mutableStateOf("") }
+
     var activeSpec by remember { mutableStateOf<GitHubRepoSpec?>(null) }
+    var resolvedBranch by remember { mutableStateOf("main") }
     var currentPath by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<GitHubBookItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -96,10 +116,15 @@ fun ImportBookScreen(
         errorMessage = null
         selectedPaths = emptySet()
         scope.launch {
-            val res = GitHubWordbookClient.listWordbooks(spec, targetPath, autoEnterWordbookDir = autoEnterWordbook)
+            val res = GitHubWordbookClient.listWordbooks(
+                spec = spec,
+                currentPath = targetPath,
+                autoEnterWordbookDir = autoEnterWordbook
+            )
             loading = false
             res.onSuccess { result ->
                 activeSpec = spec
+                resolvedBranch = result.resolvedBranch
                 currentPath = result.resolvedPath
                 items = result.items
                 if (result.items.isEmpty()) {
@@ -112,28 +137,40 @@ fun ImportBookScreen(
         }
     }
 
-    fun triggerFetch() {
-        val parsed = GitHubWordbookClient.parseRepoSpec(repoInput)
+    fun fetchActiveSource() {
+        val parsed = GitHubWordbookClient.parseRepoSpec(activeSource.url, activeSource.branch)
         if (parsed == null) {
-            errorMessage = "请输入 owner/repo 或完整的 GitHub 仓库地址"
+            errorMessage = "当前源地址无效：${activeSource.url}"
             return
         }
-        val spec = if (branchInput.isNotBlank()) parsed.copy(branch = branchInput.trim()) else parsed
-        onSaveRepoInput(repoInput.trim())
-        fetchPath(spec, spec.subPath, autoEnterWordbook = spec.subPath.isEmpty())
+        fetchPath(parsed, parsed.subPath, autoEnterWordbook = parsed.subPath.isEmpty())
+    }
+
+    LaunchedEffect(mode, activeSource.id, activeSource.url) {
+        if (mode == ImportSourceMode.GITHUB) {
+            fetchActiveSource()
+        }
     }
 
     fun importItem(item: GitHubBookItem) {
         if (item.path in importingPaths) return
         importingPaths = importingPaths + item.path
         scope.launch {
-            val dl = GitHubWordbookClient.downloadText(item.downloadUrl)
-            dl.onSuccess { text ->
+            val dl = GitHubWordbookClient.downloadWithMirrorFallback(
+                preferred = selectedMirror,
+                spec = activeSpec,
+                branch = resolvedBranch,
+                item = item
+            )
+            dl.onSuccess { (text, usedMirror) ->
                 onImportRawText(text) { count ->
                     importingPaths = importingPaths - item.path
                     if (count > 0) {
                         importedPaths = importedPaths + item.path
                         selectedPaths = selectedPaths - item.path
+                        if (usedMirror != selectedMirror) {
+                            onNotify("已自动切换 ${usedMirror.label} 完成下载")
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -151,11 +188,13 @@ fun ImportBookScreen(
 
     BackHandler {
         val spec = activeSpec
-        if (mode == ImportSourceMode.GITHUB && spec != null && currentPath.isNotEmpty()) {
-            val parent = currentPath.substringBeforeLast('/', "")
-            fetchPath(spec, parent)
-        } else {
-            onBack()
+        when {
+            showAddForm -> showAddForm = false
+            mode == ImportSourceMode.GITHUB && spec != null && currentPath.isNotEmpty() -> {
+                val parent = currentPath.substringBeforeLast('/', "")
+                fetchPath(spec, parent)
+            }
+            else -> onBack()
         }
     }
 
@@ -165,7 +204,7 @@ fun ImportBookScreen(
             .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Header bar
         Row(
@@ -195,23 +234,23 @@ fun ImportBookScreen(
             Spacer(modifier = Modifier.size(width = 64.dp, height = 1.dp))
         }
 
-        // Source mode selector: Local vs GitHub Repo
+        // Source mode selector: GitHub Repo vs Local
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ImportModeCard(
+                title = "从仓库获取",
+                subtitle = "多源管理 · 镜像加速",
+                selected = mode == ImportSourceMode.GITHUB,
+                onClick = { mode = ImportSourceMode.GITHUB },
+                modifier = Modifier.weight(1f)
+            )
+            ImportModeCard(
                 title = "从本地导入",
                 subtitle = "选择手机内文件",
                 selected = mode == ImportSourceMode.LOCAL,
                 onClick = { mode = ImportSourceMode.LOCAL },
-                modifier = Modifier.weight(1f)
-            )
-            ImportModeCard(
-                title = "从仓库获取",
-                subtitle = "GitHub 拉取词书",
-                selected = mode == ImportSourceMode.GITHUB,
-                onClick = { mode = ImportSourceMode.GITHUB },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -230,7 +269,7 @@ fun ImportBookScreen(
                     style = TextStyle(color = t.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 )
                 BasicText(
-                    text = "支持 .cke、.xxt、.json 与多词书合集 xxtk-bundle，导入后自动加入书架。",
+                    text = "支持 .cke、.xxt、.json 与多词书合集，导入后将同时写入数据库与本地离线存储。",
                     style = TextStyle(color = t.muted, fontSize = 13.sp, lineHeight = 20.sp)
                 )
                 Box(
@@ -253,126 +292,261 @@ fun ImportBookScreen(
                 }
             }
         } else {
-            // GitHub repository input card
+            // Multi-source selector card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .vocabSurface(shape = RoundedCornerShape(22.dp))
-                    .padding(16.dp),
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(t.surfaceTonal)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    BasicTextField(
-                        value = repoInput,
-                        onValueChange = { repoInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = t.ink, fontSize = 13.5.sp),
-                        cursorBrush = SolidColor(t.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { triggerFetch() }),
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { inner ->
-                            if (repoInput.isEmpty()) {
-                                BasicText(
-                                    text = "owner/repo 或 GitHub 仓库链接",
-                                    style = TextStyle(color = t.muted, fontSize = 13.sp)
-                                )
-                            }
-                            inner()
-                        }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(t.surfaceTonal)
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        BasicTextField(
-                            value = branchInput,
-                            onValueChange = { branchInput = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = t.ink, fontSize = 12.5.sp),
-                            cursorBrush = SolidColor(t.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                            decorationBox = { inner ->
-                                if (branchInput.isEmpty()) {
-                                    BasicText(
-                                        text = "分支（默认 main）",
-                                        style = TextStyle(color = t.muted, fontSize = 12.5.sp)
-                                    )
-                                }
-                                inner()
-                            }
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(t.accent)
-                            .clickable(
-                                enabled = !loading,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { triggerFetch() }
-                            .padding(horizontal = 18.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BasicText(
-                            text = if (loading) "拉取中…" else "拉取词书",
-                            maxLines = 1,
-                            softWrap = false,
-                            style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-                }
-            }
-
-            // Directory breadcrumb / back up chip
-            val spec = activeSpec
-            if (spec != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BasicText(
-                        text = if (currentPath.isEmpty()) "${spec.owner}/${spec.repo}" else "${spec.owner}/${spec.repo}/$currentPath",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(color = t.muted, fontSize = 12.sp),
-                        modifier = Modifier.weight(1f)
+                        text = "词书源",
+                        style = TextStyle(color = t.inkSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     )
-                    if (currentPath.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (!activeSource.isDefault) {
+                            BasicText(
+                                text = "删除当前源",
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(color = t.again, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    onDeleteSource(activeSource.id)
+                                }
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(t.surfaceTonal)
+                                .background(t.accentTonal)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    val parent = currentPath.substringBeforeLast('/', "")
-                                    fetchPath(spec, parent)
+                                    showAddForm = !showAddForm
                                 }
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             BasicText(
-                                text = "↑ 上级",
+                                text = if (showAddForm) "收起" else "+ 添加源",
                                 maxLines = 1,
                                 softWrap = false,
                                 style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
+                }
+
+                // Source chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .edgeFadeHorizontal(leftFraction = 0.05f, rightFraction = 0.08f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    effectiveSources.forEach { src ->
+                        val sel = src.id == activeSource.id
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (sel) t.accent else t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    if (sel) fetchActiveSource() else onSelectSource(src.id)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            BasicText(
+                                text = src.name,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(
+                                    color = if (sel) t.onAccent else t.ink,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (showAddForm) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(t.surfaceTonal)
+                                .padding(horizontal = 11.dp, vertical = 8.dp)
+                        ) {
+                            BasicTextField(
+                                value = newName,
+                                onValueChange = { newName = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = t.ink, fontSize = 13.sp),
+                                cursorBrush = SolidColor(t.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    if (newName.isEmpty()) BasicText("源名称（例如：我的词库）", style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+                                    inner()
+                                }
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(t.surfaceTonal)
+                                .padding(horizontal = 11.dp, vertical = 8.dp)
+                        ) {
+                            BasicTextField(
+                                value = newUrl,
+                                onValueChange = { newUrl = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = t.ink, fontSize = 13.sp),
+                                cursorBrush = SolidColor(t.accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = {
+                                    val parsed = GitHubWordbookClient.parseRepoSpec(newUrl, newBranch)
+                                    if (parsed != null) {
+                                        onAddSource(newName.trim().ifBlank { parsed.repo }, newUrl.trim(), newBranch.trim())
+                                        newName = ""; newUrl = ""; newBranch = ""; showAddForm = false
+                                    } else {
+                                        onNotify("仓库地址格式不正确")
+                                    }
+                                }),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    if (newUrl.isEmpty()) BasicText("owner/repo 或 GitHub 完整链接", style = TextStyle(color = t.muted, fontSize = 12.5.sp))
+                                    inner()
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(t.surfaceTonal)
+                                    .padding(horizontal = 11.dp, vertical = 8.dp)
+                            ) {
+                                BasicTextField(
+                                    value = newBranch,
+                                    onValueChange = { newBranch = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = t.ink, fontSize = 12.5.sp),
+                                    cursorBrush = SolidColor(t.accent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    decorationBox = { inner ->
+                                        if (newBranch.isEmpty()) BasicText("分支（默认 main）", style = TextStyle(color = t.muted, fontSize = 12.sp))
+                                        inner()
+                                    }
+                                )
+                            }
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(t.accent)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        val parsed = GitHubWordbookClient.parseRepoSpec(newUrl, newBranch)
+                                        if (parsed != null) {
+                                            onAddSource(newName.trim().ifBlank { parsed.repo }, newUrl.trim(), newBranch.trim())
+                                            newName = ""; newUrl = ""; newBranch = ""; showAddForm = false
+                                        } else {
+                                            onNotify("仓库地址格式不正确")
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                BasicText("保存源", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold))
+                            }
+                        }
+                    }
+                }
+
+                // Verified mirror acceleration selector
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText("下载加速", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
+                    Row(
+                        modifier = Modifier
+                            .edgeFadeHorizontal(leftFraction = 0.04f, rightFraction = 0.06f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        GitHubMirror.entries.forEach { m ->
+                            val sel = selectedMirror == m
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (sel) t.accentTonal else Color.Transparent)
+                                    .border(0.8.dp, if (sel) t.accent else t.border, RoundedCornerShape(999.dp))
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        onSelectMirror(m)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                BasicText(
+                                    text = m.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        color = if (sel) t.accent else t.muted,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Active repo url + refresh button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val spec = activeSpec
+                    val crumb = if (spec != null) {
+                        if (currentPath.isEmpty()) "${spec.owner}/${spec.repo}" else "${spec.owner}/${spec.repo}/$currentPath"
+                    } else {
+                        activeSource.url
+                    }
+                    BasicText(
+                        text = crumb,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(color = t.muted, fontSize = 11.5.sp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (spec != null && currentPath.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(t.surfaceTonal)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        fetchPath(spec, currentPath.substringBeforeLast('/', ""))
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                BasicText("↑ 上级", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(t.accentTonal)
+                                .clickable(enabled = !loading, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    fetchActiveSource()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            BasicText(
+                                text = if (loading) "拉取中…" else "刷新",
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(color = t.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
@@ -394,6 +568,7 @@ fun ImportBookScreen(
             }
 
             // Remote wordbook list with smooth edge fade
+            val spec = activeSpec
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)

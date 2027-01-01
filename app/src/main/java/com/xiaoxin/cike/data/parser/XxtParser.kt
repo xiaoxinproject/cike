@@ -37,8 +37,18 @@ object XxtParser {
             val chapter = q.chapter.takeIf { it.isNotBlank() } ?: "默认单元"
             val lines = q.explanation.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val phonetic = lines.firstOrNull { it.startsWith("/") && it.endsWith("/") } ?: ""
-            val exampleEn = lines.firstOrNull { it.startsWith("例:") || it.startsWith("Ex:") }
-                ?.substringAfter(":")?.trim() ?: ""
+            val exIdx = lines.indexOfFirst {
+                it.startsWith("例:") || it.startsWith("例：") || it.startsWith("Ex:") || it.startsWith("例句：")
+            }
+            val exampleEn = if (exIdx >= 0) {
+                lines[exIdx].substringAfter(':').substringAfter('：').trim()
+            } else ""
+            val exampleZh = if (exIdx >= 0 && exIdx + 1 < lines.size) {
+                val nextLine = lines[exIdx + 1]
+                if (!nextLine.startsWith("助记")) nextLine else ""
+            } else ""
+            val mnemonic = lines.firstOrNull { it.startsWith("助记：") || it.startsWith("助记:") }
+                ?.substringAfter('：')?.substringAfter(':')?.trim() ?: ""
             val core = if (q.correctAnswers.isNotEmpty()) q.correctAnswers
             else listOfNotNull(lines.firstOrNull { it != phonetic })
 
@@ -49,6 +59,8 @@ object XxtParser {
                 coreMeanings = core,
                 explanation = q.explanation.trim(),
                 exampleEn = exampleEn,
+                exampleZh = exampleZh,
+                mnemonic = mnemonic,
                 chapter = chapter,
                 tags = q.tags
             )

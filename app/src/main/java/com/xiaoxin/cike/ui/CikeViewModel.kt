@@ -37,7 +37,15 @@ import com.xiaoxin.cike.ui.theme.AppIconManager
 import com.xiaoxin.cike.ui.theme.AppMaterialStyle
 import com.xiaoxin.cike.ui.theme.AppThemePalette
 import com.xiaoxin.cike.ui.theme.ThemeMode
+import com.xiaoxin.cike.data.remote.GitHubMirror
+import com.xiaoxin.cike.data.remote.GitHubSourceEntry
+import com.xiaoxin.cike.data.remote.GitHubWordbookClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -85,6 +93,18 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
     private val bannerMessage = MutableStateFlow<String?>(null)
     private val activeSnapshots = MutableStateFlow<Map<String, ActiveStudySnapshot>>(snapshotStore.loadAll())
     private val charErrorCounts = MutableStateFlow<Map<String, Int>>(loadCharErrorCounts())
+    private val repoJson = Json { ignoreUnknownKeys = true }
+    private val _gitHubSources = MutableStateFlow(loadGitHubSources())
+    val gitHubSources: StateFlow<List<GitHubSourceEntry>> = _gitHubSources
+    private val _activeGitHubSourceId = MutableStateFlow(
+        analyticsPrefs.getString("github_active_source", GitHubWordbookClient.DEFAULT_SOURCE.id)
+            ?: GitHubWordbookClient.DEFAULT_SOURCE.id
+    )
+    val activeGitHubSourceId: StateFlow<String> = _activeGitHubSourceId
+    private val _selectedGitHubMirror = MutableStateFlow(
+        GitHubMirror.fromId(analyticsPrefs.getString("github_mirror", GitHubMirror.JSDELIVR.id))
+    )
+    val selectedGitHubMirror: StateFlow<GitHubMirror> = _selectedGitHubMirror
     private var bannerJob: Job? = null
     private var pendingIconPalette: AppThemePalette? = null
 
@@ -474,10 +494,59 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun notifyBanner(message: String) { showBanner(message) }
 
-    fun getSavedGitHubRepo(): String = analyticsPrefs.getString("github_repo", "").orEmpty()
+    private fun loadGitHubSources(): List<GitHubSourceEntry> {
+        val raw = analyticsPrefs.getString("github_sources_json", "").orEmpty()
+        val custom = if (raw.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { repoJson.decodeFromString<List<GitHubSourceEntry>>(raw) }
+                .getOrDefault(emptyList())
+                .filter { !it.isDefault && it.id != GitHubWordbookClient.DEFAULT_SOURCE.id }
+        }
+        return listOf(GitHubWordbookClient.DEFAULT_SOURCE) + custom
+    }
 
-    fun saveGitHubRepo(raw: String) {
-        analyticsPrefs.edit().putString("github_repo", raw.trim()).apply()
+    private fun saveGitHubSources(list: List<GitHubSourceEntry>) {
+        val custom = list.filter { !it.isDefault && it.id != GitHubWordbookClient.DEFAULT_SOURCE.id }
+        val encoded = repoJson.encodeToString(custom)
+        analyticsPrefs.edit().putString("github_sources_json", encoded).apply()
+    }
+
+    fun selectGitHubSource(id: String) {
+        _activeGitHubSourceId.value = id
+        analyticsPrefs.edit().putString("github_active_source", id).apply()
+    }
+
+    fun addGitHubSource(name: String, url: String, branch: String) {
+        val entry = GitHubSourceEntry(
+            id = "custom_${System.currentTimeMillis()}",
+            name = name.trim().ifBlank { "自定义源" },
+            url = url.trim(),
+            branch = branch.trim(),
+            isDefault = false
+        )
+        val next = _gitHubSources.value + entry
+        _gitHubSources.value = next
+        saveGitHubSources(next)
+        selectGitHubSource(entry.id)
+        showBanner("已添加源「${entry.name}」")
+    }
+
+    fun deleteGitHubSource(id: String) {
+        if (id == GitHubWordbookClient.DEFAULT_SOURCE.id) return
+        val next = _gitHubSources.value.filterNot { it.id == id }
+        _gitHubSources.value = next.ifEmpty { listOf(GitHubWordbookClient.DEFAULT_SOURCE) }
+        saveGitHubSources(_gitHubSources.value)
+        if (_activeGitHubSourceId.value == id) {
+            selectGitHubSource(GitHubWordbookClient.DEFAULT_SOURCE.id)
+        }
+        showBanner("已删除自定义源")
+    }
+
+    fun selectGitHubMirror(mirror: GitHubMirror) {
+        _selectedGitHubMirror.value = mirror
+        analyticsPrefs.edit().putString("github_mirror", mirror.id).apply()
+        showBanner("已切换至 ${mirror.label}")
     }
 
     private fun loadCharErrorCounts(): Map<String, Int> {
@@ -618,23 +687,43 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importWordbookText(rawText: String, onDone: (Int) -> Unit) {
         viewModelScope.launch {
-            runCatching {
-                val banks = XxtParser.parseBanks(rawText)
-                var totalImported = 0
-                var lastBookId: String? = null
-                banks.forEach { bank ->
-                    val bookId = XxtParser.stableKeyHash(bank.title, "book", "cike")
-                    dao.upsertBook(WordBookEntity(id = bookId, title = bank.title, summary = ""))
-                    val cards = XxtParser.bankToCards(bank, bookId)
-                    dao.upsertCards(cards.map { it.toEntity(bookId) })
-                    lastBookId = bookId
-                    totalImported += cards.size
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val banks = XxtParser.parseBanks(rawText)
+                    if (banks.isEmpty()) throw IllegalArgumentException("词书内容为空")
+
+                    val booksDir = File(getApplication<Application>().filesDir, "wordbooks").apply {
+                        if (!exists()) mkdirs()
+                    }
+                    var totalImported = 0
+                    var lastBookId: String? = null
+                    banks.forEach { bank ->
+                        val safeTitle = bank.title.ifBlank { "未命名词书" }
+                        val bookId = XxtParser.stableKeyHash(safeTitle, "book", "cike")
+                        dao.upsertBook(WordBookEntity(id = bookId, title = safeTitle, summary = bank.summary))
+                        val entities = XxtParser.bankToCards(bank, bookId).map { it.toEntity(bookId) }
+                        // Chunked insert prevents SQLite bind/transaction overflow on large 4000+ word books
+                        entities.chunked(400).forEach { chunk ->
+                            dao.upsertCards(chunk)
+                        }
+                        // Persist actual .cke copy locally in app storage for durable offline ownership
+                        runCatching {
+                            val localFile = File(booksDir, "$bookId.cke")
+                            localFile.writeText(rawText, Charsets.UTF_8)
+                        }
+                        lastBookId = bookId
+                        totalImported += entities.size
+                    }
+                    lastBookId to totalImported
                 }
+            }
+            result.onSuccess { (lastBookId, totalImported) ->
                 if (lastBookId != null) activeBookId.value = lastBookId
-                showBanner("已导入 $totalImported 词")
+                showBanner("已导入并保存 $totalImported 词到本地")
                 onDone(totalImported)
-            }.onFailure {
-                showBanner("无法导入该文件")
+            }.onFailure { err ->
+                showBanner("导入失败：${err.message?.take(24) ?: "文件格式无效"}")
+                onDone(0)
             }
         }
     }
