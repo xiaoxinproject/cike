@@ -60,6 +60,10 @@
 - [萍苑通](https://pingyuantong.pages.dev) — 校园 App
 - [Oasis-Next](https://oasis-next.pages.dev) — 生活用水管理
 
+## 许可证
+
+本项目采用 [MIT License](LICENSE) 开源。
+
 ---
 
 by xiaoxin · 独立开发者
