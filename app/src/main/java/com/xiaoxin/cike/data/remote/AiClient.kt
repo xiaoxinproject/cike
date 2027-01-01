@@ -1,0 +1,327 @@
+package com.xiaoxin.cike.data.remote
+
+import android.content.Context
+import com.xiaoxin.cike.data.model.WordCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.HttpURLConnection
+import java.net.URL
+
+@Serializable
+data class AiUsageStats(
+    val totalCalls: Int = 0,
+    val totalPromptTokens: Long = 0L,
+    val totalCompletionTokens: Long = 0L,
+    val totalCostCny: Double = 0.0,
+    val totalCostUsd: Double = 0.0,
+    val lastCallModel: String = "",
+    val lastCallAtMs: Long = 0L
+)
+
+class AiUsageStore(context: Context) {
+    private val prefs = context.getSharedPreferences("cike_ai_usage", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun load(): AiUsageStats {
+        val raw = prefs.getString("stats_json", "").orEmpty()
+        if (raw.isBlank()) return AiUsageStats()
+        return runCatching { json.decodeFromString<AiUsageStats>(raw) }.getOrDefault(AiUsageStats())
+    }
+
+    fun record(promptTokens: Int, completionTokens: Int, cost: Double, currency: String, model: String) {
+        val prev = load()
+        val updated = prev.copy(
+            totalCalls = prev.totalCalls + 1,
+            totalPromptTokens = prev.totalPromptTokens + promptTokens.coerceAtLeast(0),
+            totalCompletionTokens = prev.totalCompletionTokens + completionTokens.coerceAtLeast(0),
+            totalCostCny = if (currency == "¥") prev.totalCostCny + cost else prev.totalCostCny,
+            totalCostUsd = if (currency == "$") prev.totalCostUsd + cost else prev.totalCostUsd,
+            lastCallModel = model,
+            lastCallAtMs = System.currentTimeMillis()
+        )
+        prefs.edit().putString("stats_json", json.encodeToString(updated)).apply()
+    }
+
+    fun reset() {
+        prefs.edit().remove("stats_json").apply()
+    }
+}
+
+sealed class AiTextResult {
+    data class Success(
+        val text: String,
+        val promptTokens: Int,
+        val completionTokens: Int,
+        val cost: Double,
+        val currency: String,
+        val latencyMs: Long
+    ) : AiTextResult()
+
+    data class Error(val message: String) : AiTextResult()
+}
+
+data class AiExamplePair(val en: String, val zh: String)
+data class AiBatchEnrichResult(val exampleEn: String, val exampleZh: String, val mnemonic: String)
+data class AiGeneratedWordItem(
+    val word: String,
+    val phonetic: String = "",
+    val meaning: String = "",
+    val exampleEn: String = "",
+    val exampleZh: String = "",
+    val mnemonic: String = "",
+    val chapter: String = "List 1"
+)
+
+/**
+ * Unified OpenAI-compatible client powering all AI learning features in Cike.
+ * Uses only java.net.HttpURLConnection and kotlinx.serialization.json (zero extra deps).
+ */
+object AiClient {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun estimateTokens(text: String): Int {
+        // Rough blended heuristic for Chinese/English tokens
+        return (text.length / 2.6).toInt().coerceAtLeast(1)
+    }
+
+    fun estimateCost(config: AiProviderConfig, promptTokens: Int, completionTokens: Int): Pair<Double, String> {
+        val model = config.selectedModel.ifBlank { config.models.firstOrNull().orEmpty() }
+        val price = config.prices[model]
+        val inRate = price?.inputPricePer1M?.toDoubleOrNull() ?: 0.0
+        val outRate = price?.outputPricePer1M?.toDoubleOrNull() ?: 0.0
+        val currency = price?.currency ?: AiProviderPreset.fromId(config.presetId).defaultCurrency
+        val cost = (promptTokens / 1_000_000.0) * inRate + (completionTokens / 1_000_000.0) * outRate
+        return cost to currency
+    }
+
+    suspend fun chat(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        userPrompt: String,
+        systemOverride: String? = null,
+        maxTokensOverride: Int? = null
+    ): AiTextResult = withContext(Dispatchers.IO) {
+        if (!config.enabled) {
+            return@withContext AiTextResult.Error("请先在「设置 → AI 模型配置」启用服务商")
+        }
+        val base = AiConfigStore.normalizeBaseUrl(config.baseUrl)
+        val model = config.selectedModel.trim().ifBlank { config.models.firstOrNull().orEmpty() }
+        if (base.isBlank() || config.apiKey.isBlank() || model.isBlank()) {
+            return@withContext AiTextResult.Error("AI 配置不完整，请检查 Base URL、API Key 和模型")
+        }
+
+        val sysPrompt = systemOverride?.takeIf { it.isNotBlank() } ?: config.systemPrompt
+        val reqBody = buildJsonObject {
+            put("model", JsonPrimitive(model))
+            put("temperature", JsonPrimitive(config.temperature.toDouble().coerceIn(0.0, 2.0)))
+            put("max_tokens", JsonPrimitive((maxTokensOverride ?: config.maxTokens).coerceIn(64, 8192)))
+            put("messages", buildJsonArray {
+                if (sysPrompt.isNotBlank()) {
+                    add(buildJsonObject {
+                        put("role", JsonPrimitive("system"))
+                        put("content", JsonPrimitive(sysPrompt))
+                    })
+                }
+                add(buildJsonObject {
+                    put("role", JsonPrimitive("user"))
+                    put("content", JsonPrimitive(userPrompt))
+                })
+            })
+        }.toString()
+
+        val startMs = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        runCatching {
+            conn = (URL("$base/chat/completions").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 10000
+                readTimeout = 35000
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer ${config.apiKey.trim()}")
+                setRequestProperty("User-Agent", "Cike-Android-AI")
+            }
+            conn!!.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(reqBody) }
+            val code = conn!!.responseCode
+            val latency = System.currentTimeMillis() - startMs
+            val stream = if (code in 200..299) conn!!.inputStream else conn!!.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return@runCatching AiTextResult.Error("HTTP $code：${raw.take(80).ifBlank { "请求失败" }}")
+            }
+            val root = json.parseToJsonElement(raw).jsonObject
+            val content = root["choices"]?.jsonArray
+                ?.firstOrNull()?.jsonObject
+                ?.get("message")?.jsonObject
+                ?.get("content")?.jsonPrimitive?.content?.trim().orEmpty()
+            if (content.isBlank()) {
+                return@runCatching AiTextResult.Error("模型返回为空")
+            }
+            val usageObj = root["usage"]?.jsonObject
+            val promptTokens = usageObj?.get("prompt_tokens")?.jsonPrimitive?.intOrNull
+                ?: estimateTokens(sysPrompt + userPrompt)
+            val completionTokens = usageObj?.get("completion_tokens")?.jsonPrimitive?.intOrNull
+                ?: estimateTokens(content)
+            val (cost, currency) = estimateCost(config, promptTokens, completionTokens)
+            usageStore?.record(promptTokens, completionTokens, cost, currency, model)
+            AiTextResult.Success(content, promptTokens, completionTokens, cost, currency, latency)
+        }.getOrElse { e ->
+            AiTextResult.Error(e.message?.take(60) ?: "网络连接异常")
+        }.also {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    suspend fun generateMnemonic(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        card: WordCard
+    ): AiTextResult {
+        val meaning = card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(60) }
+        val prompt = "请为英文单词「${card.word}」（音标：${card.phonetic}，释义：$meaning）生成一条简洁好记的助记（优先词根词缀拆解或谐音联想）。只输出助记本身，控制在 28 个中文字以内，不要前缀'助记：'。"
+        return chat(config, usageStore, prompt, maxTokensOverride = 160)
+    }
+
+    suspend fun generateExample(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        card: WordCard
+    ): Result<AiExamplePair> {
+        val meaning = card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(60) }
+        val prompt = "请为单词「${card.word}」（释义：$meaning）写一条地道且贴近四六级/考研/日常语境的新例句。严格按两行返回：\n第一行：英文例句\n第二行：中文翻译\n不要加任何序号或标签。"
+        return when (val res = chat(config, usageStore, prompt, maxTokensOverride = 220)) {
+            is AiTextResult.Success -> {
+                val lines = res.text.lines().map { it.trim() }.filter { it.isNotBlank() }
+                val en = lines.firstOrNull().orEmpty()
+                val zh = lines.getOrNull(1).orEmpty()
+                if (en.isBlank()) Result.failure(IllegalStateException("例句解析失败"))
+                else Result.success(AiExamplePair(en, zh))
+            }
+            is AiTextResult.Error -> Result.failure(IllegalStateException(res.message))
+        }
+    }
+
+    suspend fun generateConfusionContrast(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        card: WordCard,
+        otherWord: String?
+    ): AiTextResult {
+        val meaning = card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(40) }
+        val prompt = if (!otherWord.isNullOrBlank()) {
+            "请用 2 句话简洁对比易混词「${card.word}」（$meaning）与「$otherWord」在词义、用法或拼写上的关键区别。"
+        } else {
+            "请指出「${card.word}」（$meaning）最容易混淆的 1 个近义词或形近词，并用 2 句话说明区别。"
+        }
+        return chat(config, usageStore, prompt, maxTokensOverride = 220)
+    }
+
+    suspend fun generateSpellingHint(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        card: WordCard,
+        wrongAttempt: String,
+        freqChars: String
+    ): AiTextResult {
+        val prompt = "用户正在拼写中文释义为「${card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(40) }}」的单词（音标 ${card.phonetic}），刚误拼为「$wrongAttempt」（历史易错字母：$freqChars）。请用 1 句简短的中文提示其拼写规律或音节切分锚点，**不要直接写出完整目标单词**。"
+        return chat(config, usageStore, prompt, maxTokensOverride = 160)
+    }
+
+    suspend fun generateStoryFromWords(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        cards: List<WordCard>
+    ): AiTextResult {
+        val listStr = cards.take(10).joinToString("；") { "${it.word}(${it.coreMeanings.firstOrNull() ?: ""})" }
+        val prompt = "请用以下单词串成一篇约 110 词、自然有趣的英文短文，并用 **加粗** 标出这些目标词，随后空一行附上流畅中文译文：\n$listStr"
+        return chat(config, usageStore, prompt, maxTokensOverride = 700)
+    }
+
+    suspend fun critiqueSentence(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        word: String,
+        meaning: String,
+        userSentence: String
+    ): AiTextResult {
+        val prompt = "目标词：「$word」（$meaning）\n用户造句：「$userSentence」\n请按以下 3 行简明点评：\n1. 准确度：（准确/小瑕疵/有误 + 一句话原因）\n2. 地道改写：（一句英文改写）\n3. 建议：（不超过 25 字）"
+        return chat(config, usageStore, prompt, maxTokensOverride = 300)
+    }
+
+    suspend fun enrichCardFields(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        card: WordCard
+    ): Result<AiBatchEnrichResult> {
+        val meaning = card.coreMeanings.joinToString("；").ifBlank { card.explanation.take(60) }
+        val prompt = "请为单词「${card.word}」（释义：$meaning）补充字段，严格返回 3 行：\n第一行：一条地道英文例句\n第二行：例句中文翻译\n第三行：简短助记（25字以内，不要'助记：'前缀）"
+        return when (val res = chat(config, usageStore, prompt, maxTokensOverride = 260)) {
+            is AiTextResult.Success -> {
+                val lines = res.text.lines().map { it.trim() }.filter { it.isNotBlank() }
+                val exEn = lines.getOrNull(0).orEmpty()
+                val exZh = lines.getOrNull(1).orEmpty()
+                val mn = lines.getOrNull(2).orEmpty().removePrefix("助记：").removePrefix("助记:")
+                Result.success(AiBatchEnrichResult(exEn, exZh, mn))
+            }
+            is AiTextResult.Error -> Result.failure(IllegalStateException(res.message))
+        }
+    }
+
+    suspend fun generateWordbookJson(
+        config: AiProviderConfig,
+        usageStore: AiUsageStore?,
+        topic: String,
+        count: Int,
+        level: String
+    ): Result<List<AiGeneratedWordItem>> {
+        val prompt = """请围绕主题「$topic」（难度/场景：$level）生成 $count 个高质量英文单词，严格只输出 JSON 数组，不要包含 markdown 代码块或其他文字。格式如下：
+[{"word":"example","phonetic":"/ɪɡˈzæmpəl/","meaning":"n. 例子","exampleEn":"This is an example.","exampleZh":"这是一个例子。","mnemonic":"词根联想","chapter":"List 1"}]"""
+        return when (val res = chat(config, usageStore, prompt, maxTokensOverride = (count * 120).coerceIn(800, 4096))) {
+            is AiTextResult.Success -> {
+                val stripped = res.text
+                    .removePrefix("```json").removePrefix("```")
+                    .removeSuffix("```")
+                    .trim()
+                val startIdx = stripped.indexOf('[')
+                val endIdx = stripped.lastIndexOf(']')
+                if (startIdx < 0 || endIdx <= startIdx) {
+                    return Result.failure(IllegalStateException("AI 返回的词书不是有效 JSON 数组"))
+                }
+                val slice = stripped.substring(startIdx, endIdx + 1)
+                runCatching {
+                    val arr = json.parseToJsonElement(slice).jsonArray
+                    arr.mapNotNull { el ->
+                        val o = el as? JsonObject ?: return@mapNotNull null
+                        val w = o["word"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        if (w.isBlank()) return@mapNotNull null
+                        AiGeneratedWordItem(
+                            word = w,
+                            phonetic = o["phonetic"]?.jsonPrimitive?.content?.trim().orEmpty(),
+                            meaning = o["meaning"]?.jsonPrimitive?.content?.trim().orEmpty(),
+                            exampleEn = o["exampleEn"]?.jsonPrimitive?.content?.trim().orEmpty(),
+                            exampleZh = o["exampleZh"]?.jsonPrimitive?.content?.trim().orEmpty(),
+                            mnemonic = o["mnemonic"]?.jsonPrimitive?.content?.trim().orEmpty(),
+                            chapter = o["chapter"]?.jsonPrimitive?.content?.trim().orEmpty().ifBlank { "List 1" }
+                        )
+                    }
+                }.mapCatching { list ->
+                    if (list.isEmpty()) throw IllegalStateException("未解析到任何有效词条")
+                    list
+                }
+            }
+            is AiTextResult.Error -> Result.failure(IllegalStateException(res.message))
+        }
+    }
+}

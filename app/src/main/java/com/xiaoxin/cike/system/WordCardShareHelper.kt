@@ -1,7 +1,9 @@
 package com.xiaoxin.cike.system
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,36 +17,58 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import com.xiaoxin.cike.data.model.WordCard
+import com.xiaoxin.cike.data.model.cleanExplanationText
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Renders a minimalist vocabulary poster bitmap and launches the system share sheet.
+ * Renders a minimalist vocabulary poster bitmap (PNG) and launches the system share sheet.
+ * Sets ClipData + explicit URI grant permissions so Android 10-15 & OEM share sheets
+ * reliably display and attach the generated image.
  */
 object WordCardShareHelper {
     fun shareWordCard(context: Context, card: WordCard, accentColorInt: Int, isDark: Boolean) {
         val shareFile = runCatching { renderCardPng(context, card, accentColorInt, isDark) }.getOrNull()
-        if (shareFile != null) {
+        if (shareFile != null && shareFile.exists() && shareFile.length() > 0L) {
             val uri = runCatching {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
             }.getOrNull()
             if (uri != null) {
-                val intent = Intent(Intent.ACTION_SEND).apply {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "image/png"
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_TEXT, "${card.word} ${card.phonetic} — ${card.explanation.ifBlank { card.coreMeanings.joinToString("；") }}")
+                    clipData = ClipData.newRawUri("词刻单词卡", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(intent, "分享单词卡"))
-                return
+                val chooser = Intent.createChooser(sendIntent, "分享单词卡").apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                // Grant read permission explicitly to resolved targets for strict OEM ROMs
+                runCatching {
+                    val resInfos = context.packageManager.queryIntentActivities(
+                        sendIntent,
+                        PackageManager.MATCH_DEFAULT_ONLY
+                    )
+                    resInfos.forEach { info ->
+                        val pkg = info.activityInfo?.packageName
+                        if (!pkg.isNullOrBlank()) {
+                            context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    }
+                }
+                runCatching {
+                    context.startActivity(chooser)
+                    return
+                }
             }
         }
-        // Fallback plain text share
+        // Fallback plain text share only if image generation fails
+        val cleanMeaning = card.cleanExplanationText()
         val text = buildString {
             append(card.word)
             if (card.phonetic.isNotBlank()) append("  ${card.phonetic}")
             append("\n")
-            append(card.explanation.ifBlank { card.coreMeanings.joinToString("；") })
+            append(cleanMeaning)
             if (card.exampleEn.isNotBlank()) append("\n\n${card.exampleEn}")
             if (card.exampleZh.isNotBlank()) append("\n${card.exampleZh}")
             if (card.mnemonic.isNotBlank()) append("\n\n助记：${card.mnemonic}")
@@ -62,111 +86,158 @@ object WordCardShareHelper {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 
-        val bgStart = if (isDark) Color.parseColor("#0E1418") else Color.parseColor("#F1F5F4")
-        val bgEnd = if (isDark) Color.parseColor("#162126") else Color.parseColor("#FFFFFF")
-        val cardBg = if (isDark) Color.parseColor("#1C252A") else Color.WHITE
+        val bgStart = if (isDark) Color.parseColor("#0E1418") else Color.parseColor("#EEF4F3")
+        val bgEnd = if (isDark) Color.parseColor("#162328") else Color.parseColor("#FFFFFF")
+        val cardBg = if (isDark) Color.parseColor("#1B262B") else Color.WHITE
+        val borderCol = if (isDark) Color.argb(46, 255, 255, 255) else Color.argb(26, 15, 23, 42)
         val ink = if (isDark) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A")
         val muted = if (isDark) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
+        val accentBg = Color.argb(34, Color.red(accent), Color.green(accent), Color.blue(accent))
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), bgStart, bgEnd, Shader.TileMode.CLAMP)
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
 
-        // Subtle card surface
-        val cardRect = RectF(78f, 150f, w - 78f, h - 150f)
-        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = cardBg
-            setShadowLayer(42f, 0f, 16f, Color.argb(if (isDark) 90 else 28, 15, 23, 42))
+        // Card surface + subtle border (avoid shadowLayer quirks on some software canvases)
+        val cardRect = RectF(74f, 130f, w - 74f, h - 130f)
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardBg }
+        canvas.drawRoundRect(cardRect, 54f, 54f, cardPaint)
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = borderCol
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
         }
-        canvas.drawRoundRect(cardRect, 56f, 56f, cardPaint)
+        canvas.drawRoundRect(cardRect, 54f, 54f, borderPaint)
+
+        val leftX = 136f
+        val bodyWidth = w - 272
 
         // Accent top pill bar
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
-        canvas.drawRoundRect(RectF(140f, 236f, 290f, 250f), 8f, 8f, pillPaint)
+        canvas.drawRoundRect(RectF(leftX, 212f, leftX + 132f, 226f), 7f, 7f, pillPaint)
 
-        // Word title
+        // Auto-fit word title so long words never clip
+        var wordSize = 96f
         val wordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink
-            textSize = 98f
+            textSize = wordSize
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(card.word, 140f, 415f, wordPaint)
+        while (wordPaint.measureText(card.word) > bodyWidth && wordSize > 52f) {
+            wordSize -= 4f
+            wordPaint.textSize = wordSize
+        }
+        canvas.drawText(card.word, leftX, 380f, wordPaint)
 
         // Phonetic
         if (card.phonetic.isNotBlank()) {
             val phPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = muted
-                textSize = 40f
+                textSize = 38f
             }
-            canvas.drawText(card.phonetic, 140f, 488f, phPaint)
+            canvas.drawText(card.phonetic, leftX, 452f, phPaint)
         }
 
         // Divider hairline
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(if (isDark) 36 else 22, 100, 116, 139)
+            color = Color.argb(if (isDark) 40 else 24, 100, 116, 139)
             strokeWidth = 2.5f
         }
-        canvas.drawLine(140f, 548f, w - 140f, 548f, linePaint)
+        canvas.drawLine(leftX, 506f, w - leftX, 506f, linePaint)
 
-        // Meaning block
-        val bodyWidth = (w - 280)
-        var y = 602f
-        val meanText = card.explanation.ifBlank { card.coreMeanings.joinToString("；") }
-        val meanPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ink
-            textSize = 46f
+        var y = 556f
+        val maxContentBottom = h - 290f
+
+        // Clean meaning block (deduplicated)
+        val meanText = card.cleanExplanationText()
+        if (meanText.isNotBlank()) {
+            val meanPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = ink
+                textSize = 42f
+            }
+            val meanLayout = StaticLayout.Builder.obtain(meanText, 0, meanText.length, meanPaint, bodyWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(14f, 1.08f)
+                .build()
+            canvas.save()
+            canvas.translate(leftX, y)
+            meanLayout.draw(canvas)
+            canvas.restore()
+            y += meanLayout.height + 42f
         }
-        val meanLayout = StaticLayout.Builder.obtain(meanText, 0, meanText.length, meanPaint, bodyWidth)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(16f, 1.1f)
-            .build()
-        canvas.save(); canvas.translate(140f, y); meanLayout.draw(canvas); canvas.restore()
-        y += meanLayout.height + 52f
 
         // Example sentence
-        if (card.exampleEn.isNotBlank()) {
+        if (card.exampleEn.isNotBlank() && y < maxContentBottom - 80f) {
             val exPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = muted
-                textSize = 36f
+                textSize = 34f
             }
             val exLayout = StaticLayout.Builder.obtain(card.exampleEn, 0, card.exampleEn.length, exPaint, bodyWidth)
-                .setLineSpacing(12f, 1.08f)
+                .setLineSpacing(10f, 1.08f)
                 .build()
-            canvas.save(); canvas.translate(140f, y); exLayout.draw(canvas); canvas.restore()
-            y += exLayout.height + 24f
+            canvas.save()
+            canvas.translate(leftX, y)
+            exLayout.draw(canvas)
+            canvas.restore()
+            y += exLayout.height + 20f
         }
-        if (card.exampleZh.isNotBlank()) {
+
+        if (card.exampleZh.isNotBlank() && y < maxContentBottom - 60f) {
             val ezPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = muted
-                textSize = 32f
+                textSize = 30f
             }
-            val ezLayout = StaticLayout.Builder.obtain(card.exampleZh, 0, card.exampleZh.length, ezPaint, bodyWidth).build()
-            canvas.save(); canvas.translate(140f, y); ezLayout.draw(canvas); canvas.restore()
-            y += ezLayout.height + 36f
+            val ezLayout = StaticLayout.Builder.obtain(card.exampleZh, 0, card.exampleZh.length, ezPaint, bodyWidth)
+                .setLineSpacing(8f, 1.06f)
+                .build()
+            canvas.save()
+            canvas.translate(leftX, y)
+            ezLayout.draw(canvas)
+            canvas.restore()
+            y += ezLayout.height + 34f
         }
-        if (card.mnemonic.isNotBlank()) {
+
+        // Mnemonic badge
+        if (card.mnemonic.isNotBlank() && y < maxContentBottom - 40f) {
             val mnText = "助记：${card.mnemonic}"
             val mnPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = accent
-                textSize = 34f
+                textSize = 32f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            val mnLayout = StaticLayout.Builder.obtain(mnText, 0, mnText.length, mnPaint, bodyWidth).build()
-            canvas.save(); canvas.translate(140f, y); mnLayout.draw(canvas); canvas.restore()
+            val mnInnerW = bodyWidth - 48
+            val mnLayout = StaticLayout.Builder.obtain(mnText, 0, mnText.length, mnPaint, mnInnerW)
+                .setLineSpacing(8f, 1.05f)
+                .build()
+            val badgeRect = RectF(leftX, y, leftX + bodyWidth, y + mnLayout.height + 34f)
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentBg }
+            canvas.drawRoundRect(badgeRect, 20f, 20f, badgePaint)
+            canvas.save()
+            canvas.translate(leftX + 24f, y + 17f)
+            mnLayout.draw(canvas)
+            canvas.restore()
         }
 
         // Brand footer
         val brandPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accent
-            textSize = 34f
+            textSize = 32f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("词刻 · 纯粹 · 离线 · 长久记忆", 140f, h - 220f, brandPaint)
+        canvas.drawText("词刻 · 纯粹 · 离线 · 长久记忆", leftX, h - 196f, brandPaint)
 
         val dir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
-        val out = File(dir, "cike_${card.keyHash.take(8)}.png")
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+        // Keep cache tidy (clean files older than 24h)
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 86_400_000L
+            dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        }
+        val out = File(dir, "cike_${card.keyHash.take(8)}_${System.currentTimeMillis()}.png")
+        FileOutputStream(out).use { stream ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 96, stream)
+            stream.flush()
+        }
         bmp.recycle()
         return out
     }

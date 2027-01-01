@@ -102,6 +102,11 @@ fun SettingsScreen(
     onReminderToggle: (Boolean) -> Unit,
     onReminderHourChange: (Int) -> Unit,
     onExamDaysChange: (Int) -> Unit,
+    appVersion: String = "1.6.1",
+    aiSummary: String = "未启用",
+    checkingUpdate: Boolean = false,
+    onOpenAiSettings: () -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
     onBackupData: () -> Unit,
     onRestoreBackup: () -> Unit,
     onResetProgress: () -> Unit,
@@ -413,6 +418,58 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // AI model config & app update entry panel
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val p = ((entrance.value - 0.20f) / 0.80f).coerceIn(0f, 1f)
+                    alpha = p
+                    translationY = (1f - p) * 20f
+                }
+                .vocabSurface(shape = RoundedCornerShape(24.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(t.surfaceTonal)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenAiSettings() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    BasicText("AI 模型配置", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText("多提供商、自动拉取模型与计价", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
+                }
+                BasicText("$aiSummary →", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(t.surfaceTonal)
+                    .clickable(enabled = !checkingUpdate, interactionSource = remember { MutableInteractionSource() }, indication = null) { onCheckUpdate() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    BasicText("检测更新", style = TextStyle(color = t.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText("从 GitHub 官方源与镜像站检查", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
+                }
+                BasicText(
+                    text = if (checkingUpdate) "检查中…" else "v$appVersion →",
+                    maxLines = 1,
+                    softWrap = false,
+                    style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                )
             }
         }
 

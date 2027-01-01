@@ -53,7 +53,8 @@ data class WordProgressEntity(
     val errorCountTotal: Int = 0,
     val consecutiveCleanRounds: Int = 0,
     val needsRequeueNextRound: Boolean = false,
-    val avgResponseMs: Long = 0L
+    val avgResponseMs: Long = 0L,
+    val isSlashed: Boolean = false
 )
 
 @Serializable
@@ -164,6 +165,9 @@ interface VocabDao {
     @Query("UPDATE word_cards SET mnemonic = :mnemonic WHERE keyHash = :keyHash")
     suspend fun updateCardMnemonic(keyHash: String, mnemonic: String)
 
+    @Query("UPDATE word_cards SET exampleEn = :exampleEn, exampleZh = :exampleZh, mnemonic = :mnemonic WHERE keyHash = :keyHash")
+    suspend fun updateCardAiFields(keyHash: String, exampleEn: String, exampleZh: String, mnemonic: String)
+
     @Query("DELETE FROM word_cards WHERE keyHash = :keyHash")
     suspend fun deleteCard(keyHash: String)
 
@@ -212,6 +216,9 @@ interface VocabDao {
     @Query("DELETE FROM confusion_pairs")
     suspend fun clearAllConfusionPairs()
 
+    @Query("UPDATE word_progress SET isSlashed = :slashed, needsRequeueNextRound = 0 WHERE keyHash = :keyHash")
+    suspend fun setSlashed(keyHash: String, slashed: Boolean)
+
     @Query("DELETE FROM session_records")
     suspend fun clearAllSessionRecords()
 }
@@ -225,7 +232,7 @@ interface VocabDao {
         SessionRecordEntity::class,
         ConfusionPairEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class VocabDatabase : RoomDatabase() {
@@ -268,7 +275,8 @@ fun WordCardEntity.toDomain(progress: WordProgressEntity?): WordCard = WordCard(
     dueAtEpochMs = progress?.dueAtEpochMs ?: 0L,
     isStarred = isStarred,
     errorCountTotal = progress?.errorCountTotal ?: 0,
-    avgResponseMs = progress?.avgResponseMs ?: 0L
+    avgResponseMs = progress?.avgResponseMs ?: 0L,
+    isSlashed = progress?.isSlashed ?: false
 )
 
 fun WordCard.toEntity(bookId: String): WordCardEntity = WordCardEntity(
@@ -292,11 +300,12 @@ fun WordBookEntity.toSummary(
     nowMs: Long
 ): WordBookSummary {
     val bookCards = cards.filter { it.bookId == id }
+    val activeCards = bookCards.filter { progressMap[it.keyHash]?.isSlashed != true }
     val mastered = bookCards.count {
         val p = progressMap[it.keyHash]
-        p != null && p.reps >= 2 && !p.needsRequeueNextRound
+        p != null && (p.isSlashed || (p.reps >= 2 && !p.needsRequeueNextRound))
     }
-    val due = bookCards.count {
+    val due = activeCards.count {
         val p = progressMap[it.keyHash]
         p == null || p.needsRequeueNextRound || p.dueAtEpochMs <= nowMs
     }

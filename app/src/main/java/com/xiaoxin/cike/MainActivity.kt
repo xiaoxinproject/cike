@@ -20,6 +20,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,6 +58,21 @@ import com.xiaoxin.cike.ui.components.AppTab
 import com.xiaoxin.cike.ui.components.AudioLoopDialog
 import com.xiaoxin.cike.ui.components.CikeSplashOverlay
 import com.xiaoxin.cike.ui.components.FloatingPillNav
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
+import com.xiaoxin.cike.data.remote.AiProviderPreset
+import com.xiaoxin.cike.data.remote.UpdateCheckResult
+import com.xiaoxin.cike.data.remote.UpdateChecker
+import com.xiaoxin.cike.data.remote.UpdateInfo
+import com.xiaoxin.cike.ui.screens.AiSettingsScreen
 import com.xiaoxin.cike.ui.screens.HomeScreen
 import com.xiaoxin.cike.ui.screens.ImportBookScreen
 import com.xiaoxin.cike.ui.screens.SettingsScreen
@@ -70,7 +85,7 @@ import com.xiaoxin.cike.ui.theme.vocabBackdrop
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
 
-private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK, IMPORT_BOOK }
+private enum class SubPage { NONE, WORD_LIST, WRONG_BOOK, STARRED_BOOK, IMPORT_BOOK, AI_SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private val vm: CikeViewModel by viewModels()
@@ -91,6 +106,12 @@ class MainActivity : ComponentActivity() {
             val gitHubSources by vm.gitHubSources.collectAsState()
             val activeGitHubSourceId by vm.activeGitHubSourceId.collectAsState()
             val selectedGitHubMirror by vm.selectedGitHubMirror.collectAsState()
+            val aiConfigs by vm.aiConfigs.collectAsState()
+            val activeAiPresetId by vm.activeAiPresetId.collectAsState()
+            val aiUsageStats by vm.aiUsageStats.collectAsState()
+            val activeAiConfig = aiConfigs[activeAiPresetId] ?: com.xiaoxin.cike.data.remote.AiProviderConfig(presetId = activeAiPresetId)
+            var checkingUpdate by remember { mutableStateOf(false) }
+            var updateDialogInfo by remember { mutableStateOf<UpdateInfo?>(null) }
             val scope = rememberCoroutineScope()
             val isTabletLandscape = LocalConfiguration.current.screenWidthDp >= 720
 
@@ -240,6 +261,11 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onToggleStar = { k, s -> vm.toggleStar(k, s) },
+                        onSlashWord = { k -> vm.slashWord(k) },
+                        aiConfig = activeAiConfig,
+                        aiUsageStore = vm.aiUsageStore,
+                        charErrorCounts = state.charErrorCounts.mapValues { it.value },
+                        onAiUsageUpdated = { vm.refreshAiUsage() },
                         onUpdateMnemonic = { k, mn -> vm.updateMnemonic(k, mn) },
                         onShareCard = shareCard,
                         onPlaySound = playSound,
@@ -304,6 +330,17 @@ class MainActivity : ComponentActivity() {
                     ) {
                         when {
                             inStudySession && !isTabletLandscape -> studyOverlay()
+                            subPage == SubPage.AI_SETTINGS -> {
+                                AiSettingsScreen(
+                                    configs = aiConfigs,
+                                    activePresetId = activeAiPresetId,
+                                    usageStats = aiUsageStats,
+                                    onResetUsage = { vm.resetAiUsage() },
+                                    onUpdateConfigs = { map, activeId -> vm.updateAiConfigs(map, activeId) },
+                                    onNotify = { vm.notifyBanner(it) },
+                                    onBack = { subPage = SubPage.NONE }
+                                )
+                            }
                             subPage == SubPage.IMPORT_BOOK -> {
                                 ImportBookScreen(
                                     sources = gitHubSources,
@@ -314,6 +351,14 @@ class MainActivity : ComponentActivity() {
                                     onDeleteSource = { vm.deleteGitHubSource(it) },
                                     onSelectMirror = { vm.selectGitHubMirror(it) },
                                     onPickLocalFile = { importLauncher.launch(arrayOf("*/*")) },
+                                    aiConfig = activeAiConfig,
+                                    aiUsageStore = vm.aiUsageStore,
+                                    onImportGeneratedBook = { tStr, list, cb ->
+                                        vm.importGeneratedWordbook(tStr, list) { cnt ->
+                                            vm.refreshAiUsage()
+                                            cb(cnt)
+                                        }
+                                    },
                                     onImportRawText = { raw, onDone -> vm.importWordbookText(raw, onDone) },
                                     onNotify = { vm.notifyBanner(it) },
                                     onBack = { subPage = SubPage.NONE }
@@ -345,7 +390,20 @@ class MainActivity : ComponentActivity() {
                                         val safeName = exportTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_")
                                         exportSaveLauncher.launch("${safeName}.${fmt.ext}")
                                     },
+                                    aiConfig = activeAiConfig,
+                                    aiUsageStore = vm.aiUsageStore,
+                                    onUpdateCardAiFields = { k, exEn, exZh, mn -> vm.updateCardAiFields(k, exEn, exZh, mn) },
+                                    onAiUsageUpdated = { vm.refreshAiUsage() },
+                                    onNotify = { vm.notifyBanner(it) },
                                     onShareCard = shareCard,
+                                    onSplitToBook = { newTitle, splitCards ->
+                                        vm.splitFilteredToBook(newTitle, splitCards) { count ->
+                                            if (count > 0) {
+                                                subPage = SubPage.NONE
+                                                activeTab = AppTab.HOME
+                                            }
+                                        }
+                                    },
                                     onStartStudyFiltered = { filtered ->
                                         vm.clearSessionSnapshot("custom_filtered")
                                         returnToSubPage = subPage
@@ -430,6 +488,28 @@ class MainActivity : ComponentActivity() {
                                             onExamDaysChange = { vm.setExamDays(it) },
                                             onReminderToggle = { vm.setReminderEnabled(it) },
                                             onReminderHourChange = { vm.setReminderHour(it) },
+                                            appVersion = "1.6.1",
+                                            aiSummary = aiConfigs[activeAiPresetId]?.let { cfg ->
+                                                if (cfg.enabled) AiProviderPreset.fromId(cfg.presetId).label else "未启用"
+                                            } ?: "未启用",
+                                            checkingUpdate = checkingUpdate,
+                                            onOpenAiSettings = { subPage = SubPage.AI_SETTINGS },
+                                            onCheckUpdate = {
+                                                if (!checkingUpdate) {
+                                                    checkingUpdate = true
+                                                    scope.launch {
+                                                        when (val res = UpdateChecker.checkForUpdate("1.6.1", selectedGitHubMirror)) {
+                                                            is UpdateCheckResult.Success -> {
+                                                                updateDialogInfo = res.info
+                                                            }
+                                                            is UpdateCheckResult.Error -> {
+                                                                vm.notifyBanner("检测更新失败：${res.message}")
+                                                            }
+                                                        }
+                                                        checkingUpdate = false
+                                                    }
+                                                }
+                                            },
                                             onBackupData = { backupSaveLauncher.launch("cike-backup.json") },
                                             onRestoreBackup = { backupRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
                                             onResetProgress = { vm.resetProgress() }
@@ -477,6 +557,64 @@ class MainActivity : ComponentActivity() {
                             onSpeakZh = { zh -> speaker.speakZh(zh, config.speechRate) },
                             onDismiss = { showAudioLoop = false }
                         )
+                    }
+
+                    if (updateDialogInfo != null) {
+                        val info = updateDialogInfo!!
+                        Dialog(onDismissRequest = { updateDialogInfo = null }) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .vocabSurface(shape = RoundedCornerShape(22.dp), isModal = true)
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                BasicText(
+                                    text = if (info.hasUpdate) "发现新版本 v${info.latestVersion}" else "已是最新版本",
+                                    style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                )
+                                BasicText(
+                                    text = "来源：${info.sourceLabel} · 当前 v${info.currentVersion}",
+                                    style = TextStyle(color = t.muted, fontSize = 12.sp)
+                                )
+                                BasicText(
+                                    text = info.releaseNotes.take(360),
+                                    style = TextStyle(color = t.inkSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(t.surfaceTonal)
+                                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { updateDialogInfo = null }
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        BasicText("关闭", style = TextStyle(color = t.ink, fontSize = 13.sp))
+                                    }
+                                    val targetUrl = info.apkDownloadUrl ?: info.htmlUrl
+                                    if (info.hasUpdate && targetUrl.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(t.accent)
+                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                                    runCatching {
+                                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                                    }
+                                                    updateDialogInfo = null
+                                                }
+                                                .padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            BasicText("前往下载", style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (showSplash) {

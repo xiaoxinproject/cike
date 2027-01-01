@@ -39,6 +39,11 @@ import com.xiaoxin.cike.ui.theme.AppThemePalette
 import com.xiaoxin.cike.ui.theme.ThemeMode
 import com.xiaoxin.cike.data.remote.GitHubMirror
 import com.xiaoxin.cike.data.remote.GitHubSourceEntry
+import com.xiaoxin.cike.data.remote.AiConfigStore
+import com.xiaoxin.cike.data.remote.AiGeneratedWordItem
+import com.xiaoxin.cike.data.remote.AiUsageStats
+import com.xiaoxin.cike.data.remote.AiUsageStore
+import com.xiaoxin.cike.data.remote.AiProviderConfig
 import com.xiaoxin.cike.data.remote.GitHubWordbookClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +93,14 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = ThemePreferences(application)
     private val snapshotStore = SessionSnapshotStore(application)
     private val analyticsPrefs = application.getSharedPreferences("cike_analytics_cache", Context.MODE_PRIVATE)
+    private val aiConfigStore = AiConfigStore(application)
+    private val _aiConfigs = MutableStateFlow(aiConfigStore.loadAll())
+    val aiConfigs: StateFlow<Map<String, AiProviderConfig>> = _aiConfigs
+    private val _activeAiPresetId = MutableStateFlow(aiConfigStore.loadActivePresetId())
+    val activeAiPresetId: StateFlow<String> = _activeAiPresetId
+    val aiUsageStore = AiUsageStore(application)
+    private val _aiUsageStats = MutableStateFlow(aiUsageStore.load())
+    val aiUsageStats: StateFlow<AiUsageStats> = _aiUsageStats
 
     private val activeBookId = MutableStateFlow<String?>(null)
     private val bannerMessage = MutableStateFlow<String?>(null)
@@ -157,7 +170,7 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
         val scopedCards = cardEntities
             .filter { resolvedBookId == null || it.bookId == resolvedBookId }
             .map { it.toDomain(progressMap[it.keyHash]) }
-        val wrongCards = allDomainCards.filter { (progressMap[it.keyHash]?.errorCountTotal ?: 0) > 0 || progressMap[it.keyHash]?.needsRequeueNextRound == true }
+        val wrongCards = allDomainCards.filter { !it.isSlashed && ((progressMap[it.keyHash]?.errorCountTotal ?: 0) > 0 || progressMap[it.keyHash]?.needsRequeueNextRound == true) }
         val starredList = allDomainCards.filter { it.isStarred }
 
         val examReport = ExamCrunchPlanner.evaluate(allDomainCards, appConfig.value.examDateEpochMs, now)
@@ -165,14 +178,16 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
 
         val roundLimit = appConfig.value.roundSize.coerceIn(5, 100)
         fun pickRound(source: List<WordCard>): List<WordCard> {
-            val priorityRequeue = source.filter { progressMap[it.keyHash]?.needsRequeueNextRound == true }
-            val examPriority = source.filter { it.keyHash in highRiskKeys }
-            val dueByCurve = source.filter {
+            val alive = source.filter { !it.isSlashed }
+            if (alive.isEmpty()) return emptyList()
+            val priorityRequeue = alive.filter { progressMap[it.keyHash]?.needsRequeueNextRound == true }
+            val examPriority = alive.filter { it.keyHash in highRiskKeys }
+            val dueByCurve = alive.filter {
                 val p = progressMap[it.keyHash]
                 p != null && !p.needsRequeueNextRound && p.dueAtEpochMs <= now
             }
-            val unseen = source.filter { progressMap[it.keyHash] == null }
-            return (priorityRequeue + examPriority + dueByCurve + unseen).distinctBy { it.keyHash }.ifEmpty { source }.take(roundLimit)
+            val unseen = alive.filter { progressMap[it.keyHash] == null }
+            return (priorityRequeue + examPriority + dueByCurve + unseen).distinctBy { it.keyHash }.ifEmpty { alive }.take(roundLimit)
         }
         val roundList = pickRound(scopedCards)
         val crossDueList = pickRound(allDomainCards)
@@ -200,11 +215,11 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
 
         val allDue = cardEntities.count {
             val p = progressMap[it.keyHash]
-            p == null || p.needsRequeueNextRound || p.dueAtEpochMs <= now
+            p?.isSlashed != true && (p == null || p.needsRequeueNextRound || p.dueAtEpochMs <= now)
         }
         val allMastered = cardEntities.count {
             val p = progressMap[it.keyHash]
-            p != null && p.reps >= 2 && !p.needsRequeueNextRound
+            p != null && (p.isSlashed || (p.reps >= 2 && !p.needsRequeueNextRound))
         }
 
         val sampleWord = roundList.firstOrNull() ?: allDomainCards.firstOrNull()
@@ -409,6 +424,131 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleStar(keyHash: String, starred: Boolean) {
         viewModelScope.launch { dao.setCardStarred(keyHash, starred) }
+    }
+
+    fun slashWord(keyHash: String) {
+        viewModelScope.launch {
+            val prev = latestProgressMap[keyHash]
+            if (prev == null) {
+                dao.upsertProgress(WordProgressEntity(keyHash = keyHash, isSlashed = true, needsRequeueNextRound = false))
+            } else {
+                dao.setSlashed(keyHash, true)
+            }
+            showBanner("已斩掉该词，后续不再出现")
+        }
+    }
+
+    fun splitFilteredToBook(newTitle: String, cards: List<WordCard>, onDone: (Int) -> Unit = {}) {
+        if (cards.isEmpty()) return
+        val safeTitle = newTitle.trim().ifBlank { "拆分词书" }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bookId = XxtParser.stableKeyHash(safeTitle, "split_${System.currentTimeMillis()}", "cike")
+                    dao.upsertBook(WordBookEntity(id = bookId, title = safeTitle, summary = "从词书标签拆分 · ${cards.size} 词"))
+                    val copied = cards.map { c ->
+                        val freshKey = XxtParser.stableKeyHash(c.word, c.chapter, bookId)
+                        c.copy(
+                            keyHash = freshKey,
+                            stability = 0.0,
+                            difficulty = 5.0,
+                            reps = 0,
+                            lapses = 0,
+                            dueAtEpochMs = 0L,
+                            errorCountTotal = 0,
+                            avgResponseMs = 0L,
+                            isSlashed = false
+                        ).toEntity(bookId)
+                    }
+                    copied.chunked(400).forEach { chunk -> dao.upsertCards(chunk) }
+                    runCatching {
+                        val booksDir = File(getApplication<Application>().filesDir, "wordbooks").apply { if (!exists()) mkdirs() }
+                        val ckeText = ExportManager.exportCards(safeTitle, cards, ExportFormat.CKE)
+                        File(booksDir, "$bookId.cke").writeText(ckeText, Charsets.UTF_8)
+                    }
+                    bookId to copied.size
+                }
+            }
+            res.onSuccess { (bookId, count) ->
+                activeBookId.value = bookId
+                showBanner("已拆分「$safeTitle」（$count 词）")
+                onDone(count)
+            }.onFailure {
+                showBanner("拆分词书失败")
+                onDone(0)
+            }
+        }
+    }
+
+    fun updateAiConfigs(configs: Map<String, AiProviderConfig>, activePresetId: String) {
+        _aiConfigs.value = configs
+        _activeAiPresetId.value = activePresetId
+        aiConfigStore.saveAll(configs, activePresetId)
+    }
+
+    fun activeAiConfig(): AiProviderConfig {
+        val id = _activeAiPresetId.value
+        return _aiConfigs.value[id] ?: AiProviderConfig(presetId = id)
+    }
+
+    fun refreshAiUsage() {
+        _aiUsageStats.value = aiUsageStore.load()
+    }
+
+    fun resetAiUsage() {
+        aiUsageStore.reset()
+        _aiUsageStats.value = AiUsageStats()
+        showBanner("已清空 AI 用量统计")
+    }
+
+    fun updateCardAiFields(keyHash: String, exampleEn: String, exampleZh: String, mnemonic: String) {
+        viewModelScope.launch {
+            dao.updateCardAiFields(keyHash, exampleEn, exampleZh, mnemonic)
+        }
+    }
+
+    fun importGeneratedWordbook(title: String, items: List<AiGeneratedWordItem>, onDone: (Int) -> Unit) {
+        if (items.isEmpty()) { onDone(0); return }
+        val safeTitle = title.trim().ifBlank { "AI 定制词书" }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bookId = XxtParser.stableKeyHash(safeTitle, "ai_${System.currentTimeMillis()}", "cike")
+                    dao.upsertBook(WordBookEntity(id = bookId, title = safeTitle, summary = "AI 生成词书 · ${items.size} 词"))
+                    val domainCards = items.map { item ->
+                        val meanings = item.meaning.split("；", ";", "，", ",").map { it.trim() }.filter { it.isNotBlank() }
+                        WordCard(
+                            keyHash = XxtParser.stableKeyHash(item.word, item.chapter, bookId),
+                            word = item.word,
+                            phonetic = item.phonetic,
+                            coreMeanings = meanings.ifEmpty { listOf(item.meaning) },
+                            explanation = item.meaning,
+                            exampleEn = item.exampleEn,
+                            exampleZh = item.exampleZh,
+                            mnemonic = item.mnemonic,
+                            chapter = item.chapter.ifBlank { "List 1" },
+                            tags = listOf("AI生成")
+                        )
+                    }
+                    val entities = domainCards.map { it.toEntity(bookId) }
+                    entities.chunked(400).forEach { chunk -> dao.upsertCards(chunk) }
+                    runCatching {
+                        val booksDir = File(getApplication<Application>().filesDir, "wordbooks").apply { if (!exists()) mkdirs() }
+                        val ckeText = ExportManager.exportCards(safeTitle, domainCards, ExportFormat.CKE)
+                        File(booksDir, "$bookId.cke").writeText(ckeText, Charsets.UTF_8)
+                    }
+                    bookId to entities.size
+                }
+            }
+            res.onSuccess { (bookId, count) ->
+                activeBookId.value = bookId
+                showBanner("已生成「$safeTitle」（$count 词）")
+                onDone(count)
+            }.onFailure {
+                showBanner("保存 AI 词书失败")
+                onDone(0)
+            }
+        }
     }
 
     fun updateMnemonic(keyHash: String, mnemonic: String) {
@@ -648,7 +788,8 @@ class CikeViewModel(application: Application) : AndroidViewModel(application) {
                     errorCountTotal = totalErrors,
                     consecutiveCleanRounds = cleanRounds,
                     needsRequeueNextRound = requeue,
-                    avgResponseMs = prev.avgResponseMs
+                    avgResponseMs = prev.avgResponseMs,
+                    isSlashed = prev.isSlashed
                 )
             }
             if (updates.isNotEmpty()) dao.upsertProgressBatch(updates)

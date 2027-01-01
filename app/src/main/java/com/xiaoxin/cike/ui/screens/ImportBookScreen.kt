@@ -43,6 +43,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xiaoxin.cike.data.remote.AiClient
+import com.xiaoxin.cike.data.remote.AiGeneratedWordItem
+import com.xiaoxin.cike.data.remote.AiProviderConfig
+import com.xiaoxin.cike.data.remote.AiUsageStore
 import com.xiaoxin.cike.data.remote.GitHubBookItem
 import com.xiaoxin.cike.data.remote.GitHubMirror
 import com.xiaoxin.cike.data.remote.GitHubRepoSpec
@@ -55,7 +59,7 @@ import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class ImportSourceMode { LOCAL, GITHUB }
+private enum class ImportSourceMode { LOCAL, GITHUB, AI }
 
 private fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return ""
@@ -82,6 +86,9 @@ fun ImportBookScreen(
     onDeleteSource: (String) -> Unit,
     onSelectMirror: (GitHubMirror) -> Unit,
     onPickLocalFile: () -> Unit,
+    aiConfig: AiProviderConfig = AiProviderConfig(),
+    aiUsageStore: AiUsageStore? = null,
+    onImportGeneratedBook: (title: String, items: List<AiGeneratedWordItem>, onDone: (Int) -> Unit) -> Unit = { _, _, cb -> cb(0) },
     onImportRawText: (rawText: String, onDone: (Int) -> Unit) -> Unit,
     onNotify: (String) -> Unit,
     onBack: () -> Unit,
@@ -234,28 +241,123 @@ fun ImportBookScreen(
             Spacer(modifier = Modifier.size(width = 64.dp, height = 1.dp))
         }
 
-        // Source mode selector: GitHub Repo vs Local
+        // Source mode selector: GitHub Repo / Local / AI Generate
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ImportModeCard(
-                title = "从仓库获取",
-                subtitle = "多源管理 · 镜像加速",
+                title = "仓库获取",
+                subtitle = "多源镜像",
                 selected = mode == ImportSourceMode.GITHUB,
                 onClick = { mode = ImportSourceMode.GITHUB },
                 modifier = Modifier.weight(1f)
             )
             ImportModeCard(
-                title = "从本地导入",
-                subtitle = "选择手机内文件",
+                title = "本地导入",
+                subtitle = ".cke 文件",
                 selected = mode == ImportSourceMode.LOCAL,
                 onClick = { mode = ImportSourceMode.LOCAL },
                 modifier = Modifier.weight(1f)
             )
+            ImportModeCard(
+                title = "AI 生成",
+                subtitle = "主题定制",
+                selected = mode == ImportSourceMode.AI,
+                onClick = { mode = ImportSourceMode.AI },
+                modifier = Modifier.weight(1f)
+            )
         }
 
-        if (mode == ImportSourceMode.LOCAL) {
+        if (mode == ImportSourceMode.AI) {
+            var topic by remember { mutableStateOf("") }
+            var level by remember { mutableStateOf("四六级") }
+            var count by remember { mutableStateOf(20) }
+            var generating by remember { mutableStateOf(false) }
+            var genStatus by remember { mutableStateOf<String?>(null) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BasicText("AI 生成专属 .cke 词书", style = TextStyle(color = t.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold))
+                BasicText("输入主题后将自动生成带音标、释义、例句和助记的词书，并保存 .cke 副本到本地。", style = TextStyle(color = t.muted, fontSize = 12.5.sp, lineHeight = 18.sp))
+                Box(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal).padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    BasicTextField(
+                        value = topic,
+                        onValueChange = { topic = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = t.ink, fontSize = 14.sp),
+                        cursorBrush = SolidColor(t.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (topic.isEmpty()) BasicText("如：陶瓷工艺英语、计算机论文高频动词", style = TextStyle(color = t.muted, fontSize = 13.sp))
+                            inner()
+                        }
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("四六级", "考研", "雅思", "日常口语").forEach { lv ->
+                        val sel = level == lv
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                                .background(if (sel) t.accent else t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { level = lv }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(lv, maxLines = 1, softWrap = false, style = TextStyle(color = if (sel) t.onAccent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 20, 30).forEach { c ->
+                        val sel = count == c
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                                .background(if (sel) t.accentTonal else t.surfaceTonal)
+                                .border(0.8.dp, if (sel) t.accent else t.border, RoundedCornerShape(999.dp))
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { count = c }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText("$c 词", maxLines = 1, softWrap = false, style = TextStyle(color = if (sel) t.accent else t.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
+                if (!genStatus.isNullOrBlank()) {
+                    BasicText(genStatus!!, style = TextStyle(color = if (genStatus!!.startsWith("失败")) t.again else t.accent, fontSize = 12.sp, lineHeight = 17.sp))
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.accent)
+                        .clickable(enabled = !generating && topic.isNotBlank(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            generating = true
+                            genStatus = "正在调用 AI 生成 $count 个词条，请稍候…"
+                            scope.launch {
+                                val res = AiClient.generateWordbookJson(aiConfig, aiUsageStore, topic.trim(), count, level)
+                                res.onSuccess { list ->
+                                    onImportGeneratedBook("${topic.trim()} · $level", list) { saved ->
+                                        generating = false
+                                        genStatus = if (saved > 0) "已生成并保存 $saved 词到本地 .cke 词书" else "失败：写入本地数据库异常"
+                                    }
+                                }.onFailure { err ->
+                                    generating = false
+                                    genStatus = "失败：${err.message ?: "请检查 AI 配置"}"
+                                }
+                            }
+                        }
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(if (generating) "生成中…" else "开始生成词书", style = TextStyle(color = t.onAccent, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold))
+                }
+            }
+        } else if (mode == ImportSourceMode.LOCAL) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

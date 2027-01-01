@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.xiaoxin.cike.data.local.ExportFormat
+import com.xiaoxin.cike.data.model.NaturalLabelComparator
+import com.xiaoxin.cike.data.remote.AiClient
+import com.xiaoxin.cike.data.remote.AiProviderConfig
+import com.xiaoxin.cike.data.remote.AiUsageStore
+import com.xiaoxin.cike.ui.components.AiCritiqueDialog
+import com.xiaoxin.cike.ui.components.AiStoryDialog
+import kotlinx.coroutines.launch
+import java.util.Locale
 import com.xiaoxin.cike.data.model.WordCard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
@@ -58,6 +67,12 @@ fun WordListScreen(
     onBatchResetProgress: (List<String>) -> Unit = {},
     onExportCards: (String, List<WordCard>, ExportFormat) -> Unit = { _, _, _ -> },
     onShareCard: (WordCard) -> Unit = {},
+    onSplitToBook: ((String, List<WordCard>) -> Unit)? = null,
+    aiConfig: AiProviderConfig = AiProviderConfig(),
+    aiUsageStore: AiUsageStore? = null,
+    onUpdateCardAiFields: (keyHash: String, exampleEn: String, exampleZh: String, mnemonic: String) -> Unit = { _, _, _, _ -> },
+    onAiUsageUpdated: () -> Unit = {},
+    onNotify: (String) -> Unit = {},
     onStartStudyFiltered: ((List<WordCard>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -68,11 +83,17 @@ fun WordListScreen(
     var editingCard by remember { mutableStateOf<WordCard?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var showAiStoryDialog by remember { mutableStateOf(false) }
+    var showBatchEnrichDialog by remember { mutableStateOf(false) }
+    var batchEnriching by remember { mutableStateOf(false) }
+    var critiqueCard by remember { mutableStateOf<WordCard?>(null) }
+    val wlScope = rememberCoroutineScope()
     var batchMode by remember { mutableStateOf(false) }
     var selectedKeys by remember { mutableStateOf(setOf<String>()) }
 
     val chapters = remember(cards) {
-        val unique = cards.map { it.chapter.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+        val unique = cards.map { it.chapter.trim() }.filter { it.isNotBlank() }.distinct().sortedWith(NaturalLabelComparator)
         if (unique.size > 1) listOf("全部") + unique else emptyList()
     }
 
@@ -94,7 +115,7 @@ fun WordListScreen(
         }
     }
 
-    BackHandler(enabled = !showAddDialog && !showExportDialog && editingCard == null) {
+    BackHandler(enabled = !showAddDialog && !showExportDialog && !showSplitDialog && editingCard == null) {
         if (batchMode) {
             batchMode = false
             selectedKeys = emptySet()
@@ -207,14 +228,29 @@ fun WordListScreen(
                     BasicText("多选", style = TextStyle(color = if (batchMode) t.accent else t.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
                 }
             }
-            if (!batchMode && onStartStudyFiltered != null && filtered.isNotEmpty()) {
-                BasicText(
-                    text = "特训 ${filtered.size} 词 →",
+            if (!batchMode && filtered.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (aiConfig.enabled && aiUsageStore != null) {
+                        BasicText(
+                            text = "AI短文",
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                showAiStoryDialog = true
+                            }
+                        )
+                    }
+                    if (onStartStudyFiltered != null) {
+                        BasicText(
+                            text = "特训 ${filtered.size} 词 →",
                     style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                     modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         onStartStudyFiltered(filtered)
                     }
-                )
+                        )
+                    }
+                }
             }
         }
 
@@ -243,6 +279,27 @@ fun WordListScreen(
                             softWrap = false,
                             style = TextStyle(color = if (sel) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                         )
+                    }
+                }
+            }
+            if (selectedChapter != "全部" && onSplitToBook != null && filtered.isNotEmpty() && !batchMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        text = "当前标签「$selectedChapter」· ${filtered.size} 词",
+                        style = TextStyle(color = t.muted, fontSize = 11.5.sp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(t.accentTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showSplitDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        BasicText("拆为独立词书", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
                     }
                 }
             }
@@ -345,6 +402,15 @@ fun WordListScreen(
                     }
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (aiConfig.enabled && aiUsageStore != null) {
+                        BasicText(
+                            text = "AI补全",
+                            style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.clickable(enabled = keysList.isNotEmpty() && !batchEnriching, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                showBatchEnrichDialog = true
+                            }
+                        )
+                    }
                     BasicText(
                         text = "标星",
                         style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
@@ -400,6 +466,133 @@ fun WordListScreen(
                     BasicText("取消", style = TextStyle(color = t.muted, fontSize = 13.sp))
                 }
             }
+        }
+    }
+
+    if (showSplitDialog && onSplitToBook != null) {
+        var newBookTitle by remember(selectedChapter, title) {
+            mutableStateOf(if (selectedChapter != "全部") "$title · $selectedChapter" else "$title · 拆分词书")
+        }
+        Dialog(onDismissRequest = { showSplitDialog = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(22.dp), isModal = true)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BasicText("拆分为独立词书", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                BasicText(
+                    text = "将当前「$selectedChapter」下的 ${filtered.size} 个单词复制为一本新词书，并保存 .cke 副本到本地。",
+                    style = TextStyle(color = t.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                )
+                DialogField(newBookTitle, { newBookTitle = it }, "输入新词书名称")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showSplitDialog = false }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText("取消", style = TextStyle(color = t.ink, fontSize = 13.sp))
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                if (newBookTitle.isNotBlank() && filtered.isNotEmpty()) {
+                                    onSplitToBook(newBookTitle.trim(), filtered)
+                                    showSplitDialog = false
+                                }
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText("确认拆分", style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAiStoryDialog && aiUsageStore != null) {
+        AiStoryDialog(
+            title = if (selectedChapter != "全部") selectedChapter else title,
+            cards = filtered.take(10),
+            aiConfig = aiConfig,
+            usageStore = aiUsageStore,
+            onSpeak = onSpeak,
+            onDismiss = { showAiStoryDialog = false; onAiUsageUpdated() }
+        )
+    }
+
+    if (showBatchEnrichDialog && aiUsageStore != null) {
+        val targets = filtered.filter { it.keyHash in selectedKeys }
+        val estPrompt = targets.size * 65
+        val estCompletion = targets.size * 90
+        val (estCost, estCur) = AiClient.estimateCost(aiConfig, estPrompt, estCompletion)
+        val estCostText = String.format(Locale.US, "%s%.5f", estCur, estCost)
+        Dialog(onDismissRequest = { if (!batchEnriching) showBatchEnrichDialog = false }) {
+            Column(
+                modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp), isModal = true).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BasicText("AI 批量补全字段", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                BasicText(
+                    text = "将为选中的 ${targets.size} 个单词补全缺失的英文例句、中文翻译与助记笔记。
+预估消耗约 ${estPrompt + estCompletion} Tokens（约 $estCostText）。",
+                    style = TextStyle(color = t.muted, fontSize = 12.5.sp, lineHeight = 19.sp)
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
+                            .clickable(enabled = !batchEnriching, interactionSource = remember { MutableInteractionSource() }, indication = null) { showBatchEnrichDialog = false }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) { BasicText("取消", style = TextStyle(color = t.ink, fontSize = 13.sp)) }
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
+                            .clickable(enabled = !batchEnriching, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                batchEnriching = true
+                                wlScope.launch {
+                                    var okCount = 0
+                                    for (c in targets) {
+                                        if (c.exampleEn.isNotBlank() && c.exampleZh.isNotBlank() && c.mnemonic.isNotBlank()) {
+                                            continue
+                                        }
+                                        AiClient.enrichCardFields(aiConfig, aiUsageStore, c).onSuccess { r ->
+                                            onUpdateCardAiFields(
+                                                c.keyHash,
+                                                c.exampleEn.ifBlank { r.exampleEn },
+                                                c.exampleZh.ifBlank { r.exampleZh },
+                                                c.mnemonic.ifBlank { r.mnemonic }
+                                            )
+                                            okCount++
+                                        }
+                                    }
+                                    onAiUsageUpdated()
+                                    batchEnriching = false
+                                    showBatchEnrichDialog = false
+                                    batchMode = false
+                                    selectedKeys = emptySet()
+                                    onNotify("已 AI 补全 $okCount 个单词")
+                                }
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) { BasicText(if (batchEnriching) "补全中…" else "开始补全", style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
+                }
+            }
+        }
+    }
+
+    critiqueCard?.let { cCard ->
+        if (aiUsageStore != null) {
+            AiCritiqueDialog(
+                card = cCard,
+                aiConfig = aiConfig,
+                usageStore = aiUsageStore,
+                onDismiss = { critiqueCard = null; onAiUsageUpdated() }
+            )
         }
     }
 

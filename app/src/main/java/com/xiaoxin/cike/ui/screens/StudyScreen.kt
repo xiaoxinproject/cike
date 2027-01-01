@@ -80,6 +80,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordCard
+import com.xiaoxin.cike.data.model.cleanExplanationText
+import com.xiaoxin.cike.data.remote.AiClient
+import com.xiaoxin.cike.data.remote.AiProviderConfig
+import com.xiaoxin.cike.data.remote.AiTextResult
+import com.xiaoxin.cike.data.remote.AiUsageStore
+import com.xiaoxin.cike.ui.components.AiCritiqueDialog
+import com.xiaoxin.cike.ui.components.AiStoryDialog
 import com.xiaoxin.cike.domain.study.ActiveStudySnapshot
 import com.xiaoxin.cike.domain.study.ChoiceOptionItem
 import com.xiaoxin.cike.domain.study.ReviewHistoryEntry
@@ -117,6 +124,11 @@ fun StudyScreen(
     onSnapshotChange: (ActiveStudySnapshot) -> Unit = {},
     onBack: () -> Unit,
     onToggleStar: (cardKeyHash: String, starred: Boolean) -> Unit = { _, _ -> },
+    onSlashWord: (cardKeyHash: String) -> Unit = {},
+    aiConfig: AiProviderConfig = AiProviderConfig(),
+    aiUsageStore: AiUsageStore? = null,
+    charErrorCounts: Map<String, Int> = emptyMap(),
+    onAiUsageUpdated: () -> Unit = {},
     onUpdateMnemonic: (cardKeyHash: String, mnemonic: String) -> Unit = { _, _ -> },
     onShareCard: (WordCard) -> Unit = {},
     onPlaySound: (type: String) -> Unit = {},
@@ -166,6 +178,8 @@ fun StudyScreen(
     var dragAccum by remember { mutableFloatStateOf(0f) }
     val sessionStartMs = remember(sessionKey) { initialSnapshot?.startedAtMs ?: System.currentTimeMillis() }
     var showMnemonicDialog by remember(sessionKey) { mutableStateOf(false) }
+    var showAiStoryDialog by remember(sessionKey) { mutableStateOf(false) }
+    var critiqueTargetCard by remember(sessionKey) { mutableStateOf<WordCard?>(null) }
     var choiceKeyTrigger by remember(sessionKey) { mutableIntStateOf(-1) }
     var spaceKeyTrigger by remember(sessionKey) { mutableIntStateOf(0) }
     var enterKeyTrigger by remember(sessionKey) { mutableIntStateOf(0) }
@@ -365,10 +379,27 @@ fun StudyScreen(
                         if (activeCard != null) {
                             val isStar = starLookup[activeCard.keyHash] ?: activeCard.isStarred
                             BasicText(
-                                text = "助记",
-                                style = TextStyle(color = if (activeCard.mnemonic.isNotBlank()) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                text = "斩词",
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(color = t.again, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    showMnemonicDialog = true
+                                    val k = activeCard.keyHash
+                                    onSlashWord(k)
+                                    if (phase == SessionPhase.LEARNING) {
+                                        queue.remove(k)
+                                        wordStates.removeAll { it.card.keyHash == k }
+                                        turnCounter += 1
+                                        if (queue.isEmpty()) phase = SessionPhase.ROUND_SUMMARY
+                                        emitSnapshot()
+                                    } else if (phase == SessionPhase.SPELLING) {
+                                        val nextTargets = spellingTargets.filterNot { it.keyHash == k }
+                                        spellingTargets = nextTargets
+                                        if (nextTargets.isEmpty() || spellingIndex >= nextTargets.size) {
+                                            phase = SessionPhase.SPELLING_SUMMARY
+                                        }
+                                        emitSnapshot()
+                                    }
                                 }
                             )
                             BasicText(
@@ -445,6 +476,7 @@ fun StudyScreen(
                                     onRecordConfusion(cardState.card.keyHash, wrongOptKey)
                                 },
                                 pool = allBookCards.ifEmpty { roundCards },
+                                onOpenMnemonic = { showMnemonicDialog = true },
                                 onSpeak = onSpeak,
                                 onPassFirstTry = {
                                     if (isAdvancing) return@AdaptiveChoiceCard
@@ -503,7 +535,15 @@ fun StudyScreen(
                                 spaceTrigger = spaceKeyTrigger,
                                 enterTrigger = enterKeyTrigger,
                                 library = allBookCards.ifEmpty { roundCards },
+                                aiConfig = aiConfig,
+                                aiUsageStore = aiUsageStore,
+                                confusionOpponentWords = confusionOpponentMap[cardState.card.keyHash]
+                                    ?.mapNotNull { k -> allBookCards.firstOrNull { it.keyHash == k }?.word }
+                                    .orEmpty(),
+                                onAiUsageUpdated = onAiUsageUpdated,
+                                onOpenCritique = { critiqueTargetCard = cardState.card },
                                 onShareCard = onShareCard,
+                                onOpenMnemonic = { showMnemonicDialog = true },
                                 onSpeak = onSpeak,
                                 onFuzzy = {
                                     if (isAdvancing) return@AdaptiveRecognitionCard
@@ -601,6 +641,9 @@ fun StudyScreen(
                             phase = SessionPhase.SPELLING
                             emitSnapshot()
                         },
+                        onOpenAiStory = if (aiConfig.enabled && (wrongWords.isNotEmpty() || wordStates.isNotEmpty())) {
+                            { showAiStoryDialog = true }
+                        } else null,
                         onFinishRound = { finishRoundAndExit() }
                     )
                 }
@@ -609,6 +652,10 @@ fun StudyScreen(
                     if (target != null) {
                         MandatorySpellingCard(
                             card = target,
+                            aiConfig = aiConfig,
+                            aiUsageStore = aiUsageStore,
+                            charErrorCounts = charErrorCounts,
+                            onAiUsageUpdated = onAiUsageUpdated,
                             onSpeak = onSpeak,
                             onCharErrors = onSpellingCharError,
                             onAttempt = { correct ->
@@ -671,7 +718,28 @@ fun StudyScreen(
                             }
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    var aiGeneratingMn by remember(activeCard.keyHash) { mutableStateOf(false) }
+                    var aiMnError by remember(activeCard.keyHash) { mutableStateOf<String?>(null) }
+                    if (!aiMnError.isNullOrBlank()) {
+                        BasicText(aiMnError!!, style = TextStyle(color = t.again, fontSize = 11.5.sp))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(t.accentTonal)
+                                .clickable(enabled = !aiGeneratingMn, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    aiGeneratingMn = true
+                                    aiMnError = null
+                                    scope.launch {
+                                        when (val res = AiClient.generateMnemonic(aiConfig, aiUsageStore, activeCard)) {
+                                            is AiTextResult.Success -> { mn = res.text.trim(); onAiUsageUpdated() }
+                                            is AiTextResult.Error -> aiMnError = res.message
+                                        }
+                                        aiGeneratingMn = false
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) { BasicText(if (aiGeneratingMn) "生成中…" else "AI 生成", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)) }
                         Box(
                             modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showMnemonicDialog = false }
@@ -693,6 +761,29 @@ fun StudyScreen(
             }
         }
     }
+
+    if (showAiStoryDialog && aiUsageStore != null) {
+        val targetCards = wrongWords.ifEmpty { wordStates.map { it.card } }
+        AiStoryDialog(
+            title = if (wrongWords.isNotEmpty()) "本轮错词" else "本轮词表",
+            cards = targetCards,
+            aiConfig = aiConfig,
+            usageStore = aiUsageStore,
+            onSpeak = onSpeak,
+            onDismiss = { showAiStoryDialog = false; onAiUsageUpdated() }
+        )
+    }
+
+    critiqueTargetCard?.let { cCard ->
+        if (aiUsageStore != null) {
+            AiCritiqueDialog(
+                card = cCard,
+                aiConfig = aiConfig,
+                usageStore = aiUsageStore,
+                onDismiss = { critiqueTargetCard = null; onAiUsageUpdated() }
+            )
+        }
+    }
 }
 
 @Composable
@@ -708,6 +799,7 @@ private fun AdaptiveChoiceCard(
     preferredDistractorKeys: Set<String> = emptySet(),
     onWrongPickPair: (String) -> Unit = {},
     pool: List<WordCard>,
+    onOpenMnemonic: () -> Unit = {},
     onSpeak: (String) -> Unit,
     onPassFirstTry: () -> Unit,
     onWrongThenNext: () -> Unit
@@ -797,6 +889,21 @@ private fun AdaptiveChoiceCard(
                 text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
                 style = TextStyle(color = t.muted, fontSize = 14.sp)
             )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (card.mnemonic.isNotBlank()) t.accentTonal else t.surfaceTonal)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenMnemonic() }
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                BasicText(
+                    text = if (card.mnemonic.isNotBlank()) "助记 · 已记" else "助记",
+                    maxLines = 1,
+                    softWrap = false,
+                    style = TextStyle(color = if (card.mnemonic.isNotBlank()) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                )
+            }
         }
 
         options.forEachIndexed { idx, opt ->
@@ -889,7 +996,13 @@ private fun AdaptiveRecognitionCard(
     spaceTrigger: Int = 0,
     enterTrigger: Int = 0,
     library: List<WordCard> = emptyList(),
+    aiConfig: AiProviderConfig = AiProviderConfig(),
+    aiUsageStore: AiUsageStore? = null,
+    confusionOpponentWords: List<String> = emptyList(),
+    onAiUsageUpdated: () -> Unit = {},
+    onOpenCritique: () -> Unit = {},
     onShareCard: (WordCard) -> Unit = {},
+    onOpenMnemonic: () -> Unit = {},
     onSpeak: (String) -> Unit,
     onFuzzy: () -> Unit,
     onRememberedMisread: () -> Unit,
@@ -943,62 +1056,162 @@ private fun AdaptiveRecognitionCard(
                 text = if (card.phonetic.isNotBlank()) "${card.phonetic}  🔊" else "🔊",
                 style = TextStyle(color = t.muted, fontSize = 14.sp)
             )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (card.mnemonic.isNotBlank()) t.accentTonal else t.surfaceTonal)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenMnemonic() }
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                BasicText(
+                    text = if (card.mnemonic.isNotBlank()) "助记 · 已记" else "助记",
+                    maxLines = 1,
+                    softWrap = false,
+                    style = TextStyle(color = if (card.mnemonic.isNotBlank()) t.accent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                )
+            }
 
             if (revealed) {
-                Spacer(Modifier.height(22.dp))
-                BasicText(
-                    text = card.explanation.ifBlank { card.coreMeanings.joinToString("；") },
-                    style = TextStyle(color = t.inkSecondary, fontSize = 16.sp, lineHeight = 24.sp)
-                )
-                if (card.exampleEn.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    BasicText(
-                        text = "${card.exampleEn}  🔊",
-                        style = TextStyle(color = t.muted, fontSize = (13.5f * fontScale).sp, lineHeight = (21f * fontScale).sp),
-                        modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(card.exampleEn) }
-                    )
+                Spacer(Modifier.height(16.dp))
+                val cleanedMeaning = remember(card.keyHash, card.explanation, card.exampleEn, card.exampleZh, card.mnemonic) {
+                    card.cleanExplanationText()
                 }
-                if (card.exampleZh.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .edgeFadeVertical(topFraction = 0.04f, bottomFraction = 0.10f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     BasicText(
-                        text = card.exampleZh,
-                        style = TextStyle(color = t.muted.copy(alpha = 0.85f), fontSize = (12.5f * fontScale).sp, lineHeight = (19f * fontScale).sp)
+                        text = cleanedMeaning,
+                        style = TextStyle(color = t.inkSecondary, fontSize = 15.5.sp, lineHeight = 23.sp)
                     )
-                }
-                if (card.mnemonic.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(t.accentTonal).padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        BasicText("助记：${card.mnemonic}", style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+                    if (card.exampleEn.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        BasicText(
+                            text = "${card.exampleEn}  🔊",
+                            style = TextStyle(color = t.muted, fontSize = (13.5f * fontScale).sp, lineHeight = (21f * fontScale).sp),
+                            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(card.exampleEn) }
+                        )
                     }
-                }
-                if (synonyms.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        BasicText("同义：", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
-                        synonyms.forEach { syn ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(t.surfaceTonal)
-                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(syn.word) }
-                                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                            ) {
-                                BasicText(syn.word, style = TextStyle(color = t.inkSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium), maxLines = 1, softWrap = false)
+                    if (card.exampleZh.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        BasicText(
+                            text = card.exampleZh,
+                            style = TextStyle(color = t.muted.copy(alpha = 0.85f), fontSize = (12.5f * fontScale).sp, lineHeight = (19f * fontScale).sp)
+                        )
+                    }
+                    if (card.mnemonic.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(t.accentTonal)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            BasicText(
+                                text = "助记：${card.mnemonic}",
+                                style = TextStyle(color = t.accent, fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+                            )
+                        }
+                    }
+                    if (synonyms.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText("同义：", style = TextStyle(color = t.muted, fontSize = 11.5.sp))
+                            synonyms.forEach { syn ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(t.surfaceTonal)
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSpeak(syn.word) }
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    BasicText(syn.word, style = TextStyle(color = t.inkSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium), maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
+                    val recScope = rememberCoroutineScope()
+                    var aiLoadingTool by remember(card.keyHash, turnKey) { mutableStateOf(false) }
+                    var aiNoteText by remember(card.keyHash, turnKey) { mutableStateOf<String?>(null) }
+                    var aiNoteSpeakable by remember(card.keyHash, turnKey) { mutableStateOf<String?>(null) }
+
+                    if (!aiNoteText.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(t.surfaceTonal)
+                                .clickable(enabled = !aiNoteSpeakable.isNullOrBlank(), interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    aiNoteSpeakable?.let { onSpeak(it) }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            BasicText(aiNoteText!!, style = TextStyle(color = t.inkSecondary, fontSize = 12.sp, lineHeight = 18.sp))
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(t.surfaceTonal)
+                                .clickable(enabled = !aiLoadingTool, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    aiLoadingTool = true
+                                    aiNoteText = "AI 正在生成新例句…"
+                                    aiNoteSpeakable = null
+                                    recScope.launch {
+                                        AiClient.generateExample(aiConfig, aiUsageStore, card).onSuccess { ex ->
+                                            aiNoteText = "${ex.en}  🔊\n${ex.zh}"
+                                            aiNoteSpeakable = ex.en
+                                            onAiUsageUpdated()
+                                        }.onFailure { err ->
+                                            aiNoteText = err.message ?: "生成失败"
+                                        }
+                                        aiLoadingTool = false
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) { BasicText("AI 例句", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)) }
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(t.surfaceTonal)
+                                .clickable(enabled = !aiLoadingTool, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    aiLoadingTool = true
+                                    aiNoteText = "AI 正在辨析易混词…"
+                                    aiNoteSpeakable = null
+                                    recScope.launch {
+                                        when (val res = AiClient.generateConfusionContrast(aiConfig, aiUsageStore, card, confusionOpponentWords.firstOrNull())) {
+                                            is AiTextResult.Success -> { aiNoteText = res.text; onAiUsageUpdated() }
+                                            is AiTextResult.Error -> aiNoteText = res.message
+                                        }
+                                        aiLoadingTool = false
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) { BasicText("AI 辨析", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)) }
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenCritique() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) { BasicText("AI 造句", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)) }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    BasicText(
+                        text = "分享单词卡",
+                        style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onShareCard(card) }
+                    )
                 }
-                Spacer(Modifier.height(14.dp))
-                BasicText(
-                    text = "分享单词卡",
-                    style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onShareCard(card) }
-                )
             }
         }
 
@@ -1127,6 +1340,10 @@ private fun HistoryPeekCard(
 @Composable
 private fun MandatorySpellingCard(
     card: WordCard,
+    aiConfig: AiProviderConfig = AiProviderConfig(),
+    aiUsageStore: AiUsageStore? = null,
+    charErrorCounts: Map<String, Int> = emptyMap(),
+    onAiUsageUpdated: () -> Unit = {},
     onSpeak: (String) -> Unit,
     onCharErrors: (List<Char>) -> Unit = {},
     onAttempt: (Boolean) -> Unit,
@@ -1219,8 +1436,40 @@ private fun MandatorySpellingCard(
             )
         }
 
+        val spScope = rememberCoroutineScope()
+        var aiSpellHint by remember(card.keyHash) { mutableStateOf<String?>(null) }
+        var aiSpellLoading by remember(card.keyHash) { mutableStateOf(false) }
+
         if (feedback == false) {
-            BasicText("再试一次，可点「提示」查看音标并听读音", style = TextStyle(color = t.again, fontSize = 13.sp, fontWeight = FontWeight.Medium))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                BasicText("再试一次，可点「提示」查看音标并听读音", style = TextStyle(color = t.again, fontSize = 12.5.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                if (aiConfig.enabled) {
+                    BasicText(
+                        text = if (aiSpellLoading) "诊断中…" else "AI 微诊",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .clickable(enabled = !aiSpellLoading, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                aiSpellLoading = true
+                                val freqChars = charErrorCounts.entries.sortedByDescending { it.value }.take(4).joinToString(",") { it.key }
+                                spScope.launch {
+                                    when (val res = AiClient.generateSpellingHint(aiConfig, aiUsageStore, card, input.trim(), freqChars.ifBlank { "无" })) {
+                                        is AiTextResult.Success -> { aiSpellHint = res.text; onAiUsageUpdated() }
+                                        is AiTextResult.Error -> aiSpellHint = res.message
+                                    }
+                                    aiSpellLoading = false
+                                }
+                            }
+                    )
+                }
+            }
+            if (!aiSpellHint.isNullOrBlank()) {
+                Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.accentTonal).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    BasicText(aiSpellHint!!, style = TextStyle(color = t.accent, fontSize = 12.sp, lineHeight = 18.sp))
+                }
+            }
         } else if (feedback == true) {
             BasicText("正确 · $targetWord", style = TextStyle(color = t.good, fontSize = 14.sp, fontWeight = FontWeight.Bold))
         }
@@ -1263,6 +1512,7 @@ private fun RoundSummaryScreen(
     totalErrors: Int,
     onSpellAll: () -> Unit,
     onSpellWrong: () -> Unit,
+    onOpenAiStory: (() -> Unit)? = null,
     onFinishRound: () -> Unit
 ) {
     val t = LocalVocabTokens.current
@@ -1391,6 +1641,19 @@ private fun RoundSummaryScreen(
                 contentAlignment = Alignment.Center
             ) {
                 BasicText("拼写本轮单词", style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+            }
+            if (onOpenAiStory != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(t.accentTonal)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpenAiStory() }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("AI 错词短文串烧", style = TextStyle(color = t.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                }
             }
             Box(
                 modifier = Modifier
