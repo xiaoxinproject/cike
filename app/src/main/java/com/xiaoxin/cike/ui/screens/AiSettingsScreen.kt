@@ -1,6 +1,13 @@
 package com.xiaoxin.cike.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -33,27 +43,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.xiaoxin.cike.data.remote.AiConfigStore
+import com.xiaoxin.cike.data.remote.AiDailyUsage
 import com.xiaoxin.cike.data.remote.AiFetchResult
 import com.xiaoxin.cike.data.remote.AiModelPrice
 import com.xiaoxin.cike.data.remote.AiPingResult
 import com.xiaoxin.cike.data.remote.AiProviderConfig
 import com.xiaoxin.cike.data.remote.AiProviderPreset
 import com.xiaoxin.cike.data.remote.AiUsageStats
-import java.util.Locale
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
 import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+private const val MAX_TOKENS_LIMIT = 128000
+private val MAX_TOKEN_PRESETS = listOf(1024 to "1K", 4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K")
 
 @Composable
 fun AiSettingsScreen(
@@ -69,8 +87,10 @@ fun AiSettingsScreen(
     val t = LocalVocabTokens.current
     val scope = rememberCoroutineScope()
 
-    var currentId by remember { mutableStateOf(activePresetId) }
     var draftMap by remember(configs) { mutableStateOf(configs) }
+    var currentId by remember(activePresetId, configs.keys) {
+        mutableStateOf(if (activePresetId in configs) activePresetId else configs.keys.firstOrNull() ?: AiProviderPreset.DEEPSEEK.id)
+    }
     var showApiKey by remember { mutableStateOf(false) }
     var fetchingModels by remember { mutableStateOf(false) }
     var testingPing by remember { mutableStateOf(false) }
@@ -78,14 +98,20 @@ fun AiSettingsScreen(
     var manualModelInput by remember { mutableStateOf("") }
     var showModelPicker by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
+    var editingProviderId by remember { mutableStateOf<String?>(null) } // null=closed, "__new__"=add new
+    var deleteConfirmId by remember { mutableStateOf<String?>(null) }
+    var heatmapMetric by remember { mutableIntStateOf(0) } // 0=调用, 1=Tokens, 2=费用
+    var selectedDayKey by remember { mutableStateOf<String?>(null) }
 
-    val preset = AiProviderPreset.fromId(currentId)
-    val current = draftMap[currentId] ?: AiProviderConfig(
-        presetId = preset.id,
-        providerName = preset.label,
-        baseUrl = preset.defaultBaseUrl,
-        models = preset.defaultModels,
-        selectedModel = preset.defaultModels.firstOrNull().orEmpty()
+    val providerList = remember(draftMap) {
+        draftMap.entries.map { it.key to it.value }
+    }
+    val current = draftMap[currentId] ?: providerList.firstOrNull()?.second ?: AiProviderConfig(
+        presetId = currentId,
+        providerName = "DeepSeek",
+        baseUrl = AiProviderPreset.DEEPSEEK.defaultBaseUrl,
+        models = AiProviderPreset.DEEPSEEK.defaultModels,
+        selectedModel = AiProviderPreset.DEEPSEEK.defaultModels.firstOrNull().orEmpty()
     )
 
     val selectedModels = remember(current.enabledModels, current.selectedModel) {
@@ -95,6 +121,14 @@ fun AiSettingsScreen(
             current.selectedModel.isNotBlank() -> listOf(current.selectedModel)
             else -> emptyList()
         }
+    }
+
+    fun patchProvider(id: String, transform: (AiProviderConfig) -> AiProviderConfig) {
+        val target = draftMap[id] ?: return
+        val updated = transform(target)
+        val nextMap = draftMap + (id to updated)
+        draftMap = nextMap
+        onUpdateConfigs(nextMap, currentId)
     }
 
     fun patchCurrent(transform: (AiProviderConfig) -> AiProviderConfig) {
@@ -109,6 +143,7 @@ fun AiSettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -123,7 +158,7 @@ fun AiSettingsScreen(
                 modifier = Modifier
                     .vocabSurface(shape = RoundedCornerShape(999.dp))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onBack() }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 BasicText("← 返回", maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium))
             }
@@ -135,9 +170,9 @@ fun AiSettingsScreen(
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         val next = !current.enabled
                         patchCurrent { it.copy(enabled = next) }
-                        onNotify(if (next) "已启用 ${preset.label}" else "已停用 ${preset.label}")
+                        onNotify(if (next) "已启用 ${current.providerName}" else "已停用 ${current.providerName}")
                     }
-                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 BasicText(
                     text = if (current.enabled) "已启用" else "未启用",
@@ -155,53 +190,123 @@ fun AiSettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Provider chips
-            Column(
-                modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                BasicText("服务商", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .edgeFadeHorizontal(leftFraction = 0.05f, rightFraction = 0.08f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    AiProviderPreset.entries.forEach { p ->
-                        val sel = p.id == currentId
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (sel) t.accent else t.surfaceTonal)
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    currentId = p.id
-                                    statusMessage = null
-                                    onUpdateConfigs(draftMap, p.id)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            BasicText(
-                                text = p.label,
-                                maxLines = 1,
-                                softWrap = false,
-                                style = TextStyle(color = if (sel) t.onAccent else t.inkSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            )
-                        }
-                    }
-                }
-                BasicText(
-                    text = "兼容 OpenAI Chat Completions 接口，配置仅保存在本地设备，为后续 AI 助记、例句与对话复习预留。",
-                    style = TextStyle(color = t.muted, fontSize = 11.5.sp, lineHeight = 16.sp)
-                )
-            }
-
-            // Endpoint & Key
+            // 1. Provider Vertical List (with Edit / Delete / Add)
             Column(
                 modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                BasicText("接口凭证", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText("服务商列表（${providerList.size}）", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(t.accentTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                editingProviderId = "__new__"
+                            }
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                    ) {
+                        BasicText("+ 新增服务商", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+
+                providerList.forEach { (id, cfg) ->
+                    val isActive = id == currentId
+                    val modelCnt = cfg.enabledModels.ifEmpty { listOfNotNull(cfg.selectedModel.takeIf { it.isNotBlank() }) }.distinct().size
+                    val rowBorder by animateColorAsState(
+                        targetValue = if (isActive) t.accent else t.border,
+                        animationSpec = tween(200),
+                        label = "provider-border"
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (isActive) t.accentTonal.copy(alpha = 0.52f) else t.surfaceTonal.copy(alpha = 0.55f))
+                            .border(if (isActive) 1.2.dp else 0.7.dp, rowBorder, RoundedCornerShape(15.dp))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                currentId = id
+                                statusMessage = null
+                                onUpdateConfigs(draftMap, id)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                BasicText(
+                                    text = cfg.providerName.ifBlank { id },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                )
+                                if (isActive) {
+                                    Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(t.accent).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                        BasicText("当前", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold))
+                                    }
+                                }
+                                if (cfg.enabled) {
+                                    Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(t.good.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                        BasicText("已启用", maxLines = 1, softWrap = false, style = TextStyle(color = t.good, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold))
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                BasicText(
+                                    text = "编辑",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        editingProviderId = id
+                                    }
+                                )
+                                BasicText(
+                                    text = "删除",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        color = if (providerList.size > 1) t.again else t.muted.copy(alpha = 0.45f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    modifier = Modifier.clickable(
+                                        enabled = providerList.size > 1,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        deleteConfirmId = id
+                                    }
+                                )
+                            }
+                        }
+                        BasicText(
+                            text = "${cfg.baseUrl.ifBlank { "未填写 Base URL" }} · ${modelCnt} 模型 · ${cfg.defaultCurrency}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(color = t.muted, fontSize = 11.sp, fontFeatureSettings = "tnum")
+                        )
+                    }
+                }
+            }
+
+            // 2. Active provider endpoint, key & model fetching
+            Column(
+                modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    BasicText("接口凭证 · ${current.providerName}", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
+                    BasicText(current.defaultCurrency, style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold))
+                }
                 AiInputBox(
                     label = "Base URL",
                     value = current.baseUrl,
@@ -222,6 +327,7 @@ fun AiSettingsScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 42.dp)
                             .clip(RoundedCornerShape(13.dp))
                             .background(t.accentTonal)
                             .clickable(enabled = !fetchingModels, interactionSource = remember { MutableInteractionSource() }, indication = null) {
@@ -253,6 +359,7 @@ fun AiSettingsScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 42.dp)
                             .clip(RoundedCornerShape(13.dp))
                             .background(t.accent)
                             .clickable(enabled = !testingPing, interactionSource = remember { MutableInteractionSource() }, indication = null) {
@@ -260,12 +367,8 @@ fun AiSettingsScreen(
                                 statusMessage = "正在测试连通性…"
                                 scope.launch {
                                     when (val res = AiConfigStore.testConnection(current)) {
-                                        is AiPingResult.Success -> {
-                                            statusMessage = "✓ ${res.detail}（${res.latencyMs}ms）"
-                                        }
-                                        is AiPingResult.Error -> {
-                                            statusMessage = "✗ ${res.message}"
-                                        }
+                                        is AiPingResult.Success -> statusMessage = "成功（${res.latencyMs}ms）· ${res.detail}"
+                                        is AiPingResult.Error -> statusMessage = "测试失败：${res.message}"
                                     }
                                     testingPing = false
                                 }
@@ -278,19 +381,19 @@ fun AiSettingsScreen(
                 }
                 if (!statusMessage.isNullOrBlank()) {
                     BasicText(
-                        text = statusMessage!!,
-                        style = TextStyle(color = if (statusMessage!!.startsWith("✗") || statusMessage!!.startsWith("拉取失败")) t.again else t.accent, fontSize = 12.sp, lineHeight = 17.sp)
+                        text = statusMessage.orEmpty(),
+                        style = TextStyle(color = if (statusMessage!!.contains("失败")) t.again else t.accent, fontSize = 11.5.sp, lineHeight = 16.sp)
                     )
                 }
             }
 
-            // Models & Pricing
+            // 3. Per-provider, per-model independent pricing cards
             Column(
                 modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("已选模型（支持多选）", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
+                    BasicText("模型与独立价格", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -301,129 +404,111 @@ fun AiSettingsScreen(
                             }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        BasicText("选择 / 搜索 (${current.models.size})", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
+                        BasicText("管理模型 (${current.models.size})", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
                     }
                 }
-                if (selectedModels.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .edgeFadeHorizontal(leftFraction = 0.05f, rightFraction = 0.08f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        selectedModels.forEach { m ->
-                            val isDefault = m == current.selectedModel
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isDefault) t.accent else t.accentTonal)
-                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                        patchCurrent { it.copy(selectedModel = m) }
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp)
-                            ) {
-                                BasicText(
-                                    text = if (isDefault) "★ $m" else m,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    style = TextStyle(color = if (isDefault) t.onAccent else t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                )
-                            }
-                        }
-                    }
-                    BasicText("点击上方标签可设为默认调用模型；每个已选模型可在下方单独定价。", style = TextStyle(color = t.muted, fontSize = 11.sp))
-                } else {
-                    BasicText("暂未选择模型，点击「自动拉取模型」或「选择 / 搜索」添加。", style = TextStyle(color = t.muted, fontSize = 12.sp))
-                }
+
+                // Manual add model input
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        AiInputBox(
-                            label = "手动添加模型",
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal).padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        BasicTextField(
                             value = manualModelInput,
-                            placeholder = "如 gpt-4.1-mini",
-                            onValueChange = { manualModelInput = it }
+                            onValueChange = { manualModelInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = t.ink, fontSize = 12.5.sp),
+                            cursorBrush = SolidColor(t.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (manualModelInput.isEmpty()) BasicText("手动添加模型 ID", style = TextStyle(color = t.muted.copy(alpha = 0.7f), fontSize = 12.5.sp))
+                                inner()
+                            }
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .padding(top = 16.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(t.surfaceTonal)
+                            .background(t.accentTonal)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                val trimmed = manualModelInput.trim()
-                                if (trimmed.isNotBlank()) {
-                                    patchCurrent {
-                                        it.copy(
-                                            models = (listOf(trimmed) + it.models).distinct(),
-                                            enabledModels = (selectedModels + trimmed).distinct(),
-                                            selectedModel = trimmed
-                                        )
+                                val m = manualModelInput.trim()
+                                if (m.isNotBlank()) {
+                                    val nextModels = (listOf(m) + current.models).distinct()
+                                    val nextEnabled = (selectedModels + m).distinct()
+                                    val nextDefault = current.selectedModel.ifBlank { m }
+                                    val nextPrices = current.prices.toMutableMap().apply {
+                                        putIfAbsent(m, AiModelPrice(modelId = m, currency = current.defaultCurrency))
                                     }
+                                    patchCurrent { it.copy(models = nextModels, enabledModels = nextEnabled, selectedModel = nextDefault, prices = nextPrices) }
                                     manualModelInput = ""
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        BasicText("添加", style = TextStyle(color = t.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold))
+                        BasicText("添加", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
                     }
                 }
 
-                if (selectedModels.isNotEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().height(0.8.dp).background(t.border))
-                    BasicText("各模型独立计价（每 1M Tokens）", style = TextStyle(color = t.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
+                if (selectedModels.isEmpty()) {
+                    BasicText("暂未勾选模型，点击右上角「管理模型」或上方「自动拉取模型」添加。", style = TextStyle(color = t.muted, fontSize = 12.sp))
+                } else {
                     selectedModels.forEach { modelId ->
-                        val mp = current.prices[modelId] ?: AiModelPrice(
-                            modelId = modelId,
-                            inputPricePer1M = "0",
-                            outputPricePer1M = "0",
-                            currency = preset.defaultCurrency
-                        )
                         val isDefault = modelId == current.selectedModel
+                        val price = current.prices[modelId] ?: AiModelPrice(modelId = modelId, currency = current.defaultCurrency)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(t.surfaceTonal.copy(alpha = 0.65f))
-                                .border(0.8.dp, if (isDefault) t.accent.copy(alpha = 0.6f) else t.border, RoundedCornerShape(14.dp))
-                                .padding(10.dp),
+                                .background(if (isDefault) t.accentTonal.copy(alpha = 0.55f) else t.surfaceTonal.copy(alpha = 0.55f))
+                                .border(0.8.dp, if (isDefault) t.accent else t.border, RoundedCornerShape(14.dp))
+                                .padding(11.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 BasicText(
-                                    text = if (isDefault) "★ $modelId（默认）" else modelId,
+                                    text = modelId,
                                     maxLines = 1,
-                                    softWrap = false,
-                                    style = TextStyle(color = if (isDefault) t.accent else t.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(color = t.ink, fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
                                     modifier = Modifier.weight(1f)
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    listOf("¥", "$").forEach { cur ->
-                                        val sel = mp.currency == cur
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (sel) t.accent else t.surface)
-                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                                    val upd = mp.copy(currency = cur)
-                                                    patchCurrent { it.copy(prices = it.prices + (modelId to upd)) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (isDefault) t.accent else t.surfaceTonal)
+                                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                                patchCurrent { it.copy(selectedModel = modelId) }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        BasicText(if (isDefault) "默认" else "设为默认", maxLines = 1, softWrap = false, style = TextStyle(color = if (isDefault) t.onAccent else t.accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(t.surfaceTonal)
+                                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                                val nextCur = if (price.currency == "¥") "$" else "¥"
+                                                patchCurrent { cfg ->
+                                                    cfg.copy(prices = cfg.prices + (modelId to price.copy(currency = nextCur)))
                                                 }
-                                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                                        ) {
-                                            BasicText(cur, style = TextStyle(color = if (sel) t.onAccent else t.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold))
-                                        }
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        BasicText(price.currency, maxLines = 1, softWrap = false, style = TextStyle(color = t.inkSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold))
                                     }
                                     if (selectedModels.size > 1) {
                                         BasicText(
                                             text = "移除",
-                                            style = TextStyle(color = t.again, fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                            modifier = Modifier
-                                                .padding(start = 4.dp)
-                                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                                    val nextEnabled = selectedModels.filterNot { it == modelId }
-                                                    val nextDefault = if (isDefault) nextEnabled.firstOrNull().orEmpty() else current.selectedModel
-                                                    patchCurrent { it.copy(enabledModels = nextEnabled, selectedModel = nextDefault) }
-                                                }
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            style = TextStyle(color = t.again, fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                                            modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                                val nextEnabled = selectedModels.filterNot { it == modelId }
+                                                val nextDef = if (isDefault) nextEnabled.firstOrNull().orEmpty() else current.selectedModel
+                                                patchCurrent { it.copy(enabledModels = nextEnabled, selectedModel = nextDef) }
+                                            }
                                         )
                                     }
                                 }
@@ -431,23 +516,25 @@ fun AiSettingsScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(modifier = Modifier.weight(1f)) {
                                     AiInputBox(
-                                        label = "输入 (${mp.currency}/1M)",
-                                        value = mp.inputPricePer1M,
-                                        placeholder = "2.0",
+                                        label = "输入 ${price.currency}/1M",
+                                        value = price.inputPricePer1M,
+                                        placeholder = "0",
                                         onValueChange = { v ->
-                                            val upd = mp.copy(inputPricePer1M = v)
-                                            patchCurrent { it.copy(prices = it.prices + (modelId to upd)) }
+                                            patchCurrent { cfg ->
+                                                cfg.copy(prices = cfg.prices + (modelId to price.copy(inputPricePer1M = v)))
+                                            }
                                         }
                                     )
                                 }
                                 Box(modifier = Modifier.weight(1f)) {
                                     AiInputBox(
-                                        label = "输出 (${mp.currency}/1M)",
-                                        value = mp.outputPricePer1M,
-                                        placeholder = "8.0",
+                                        label = "输出 ${price.currency}/1M",
+                                        value = price.outputPricePer1M,
+                                        placeholder = "0",
                                         onValueChange = { v ->
-                                            val upd = mp.copy(outputPricePer1M = v)
-                                            patchCurrent { it.copy(prices = it.prices + (modelId to upd)) }
+                                            patchCurrent { cfg ->
+                                                cfg.copy(prices = cfg.prices + (modelId to price.copy(outputPricePer1M = v)))
+                                            }
                                         }
                                     )
                                 }
@@ -457,16 +544,16 @@ fun AiSettingsScreen(
                 }
             }
 
-            // Generation parameters
+            // 4. Generation parameters (expanded maxTokens up to 128000 with preset chips)
             Column(
                 modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 BasicText("生成参数", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(modifier = Modifier.weight(1f)) {
+                    Box(modifier = Modifier.weight(0.9f)) {
                         AiInputBox(
-                            label = "Temperature (0~2)",
+                            label = "Temperature",
                             value = current.temperature.toString(),
                             placeholder = "0.7",
                             onValueChange = { v ->
@@ -475,16 +562,38 @@ fun AiSettingsScreen(
                             }
                         )
                     }
-                    Box(modifier = Modifier.weight(1f)) {
+                    Box(modifier = Modifier.weight(1.1f)) {
                         AiInputBox(
-                            label = "Max Tokens",
+                            label = "Max Tokens（上限 128K）",
                             value = current.maxTokens.toString(),
-                            placeholder = "1024",
+                            placeholder = "4096",
                             onValueChange = { v ->
                                 val parsed = v.toIntOrNull()
-                                if (parsed != null) patchCurrent { it.copy(maxTokens = parsed.coerceIn(64, 16384)) }
+                                if (parsed != null) patchCurrent { it.copy(maxTokens = parsed.coerceIn(64, MAX_TOKENS_LIMIT)) }
                             }
                         )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .edgeFadeHorizontal(leftFraction = 0.02f, rightFraction = 0.08f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MAX_TOKEN_PRESETS.forEach { (value, label) ->
+                        val active = current.maxTokens == value
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) t.accent else t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    patchCurrent { it.copy(maxTokens = value) }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            BasicText(label, maxLines = 1, softWrap = false, style = TextStyle(color = if (active) t.onAccent else t.inkSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
+                        }
                     }
                 }
                 AiInputBox(
@@ -496,28 +605,149 @@ fun AiSettingsScreen(
                 )
             }
 
-            // Local usage & cost card
+            // 5. Local usage & cost Heatmap (70-day GitHub-style matrix)
             Column(
                 modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp)).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("本地用量与费用", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
+                    BasicText("用量与费用热力图", style = TextStyle(color = t.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold))
                     BasicText(
                         text = "清零",
                         style = TextStyle(color = t.again, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onResetUsage() }
+                        modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            selectedDayKey = null
+                            onResetUsage()
+                        }
                     )
                 }
+
+                // Metric toggle chips
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("调用次数", "Token 用量", "预估费用").forEachIndexed { idx, label ->
+                        val sel = heatmapMetric == idx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (sel) t.accent else t.surfaceTonal)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { heatmapMetric = idx }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            BasicText(label, maxLines = 1, softWrap = false, style = TextStyle(color = if (sel) t.onAccent else t.inkSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
+
+                // Summary numbers
                 val cnyStr = String.format(Locale.US, "¥%.4f", usageStats.totalCostCny)
                 val usdStr = String.format(Locale.US, "$%.4f", usageStats.totalCostUsd)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    BasicText("累计调用 ${usageStats.totalCalls} 次", style = TextStyle(color = t.muted, fontSize = 12.sp))
-                    BasicText("Tokens ${usageStats.totalPromptTokens + usageStats.totalCompletionTokens}", style = TextStyle(color = t.muted, fontSize = 12.sp, fontFeatureSettings = "tnum"))
+                    BasicText("累计 ${usageStats.totalCalls} 次 · ${usageStats.totalPromptTokens + usageStats.totalCompletionTokens} tok", style = TextStyle(color = t.muted, fontSize = 11.5.sp, fontFeatureSettings = "tnum"))
+                    BasicText("$cnyStr · $usdStr", style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    BasicText("输入 ${usageStats.totalPromptTokens} / 输出 ${usageStats.totalCompletionTokens}", style = TextStyle(color = t.muted, fontSize = 11.5.sp, fontFeatureSettings = "tnum"))
-                    BasicText("$cnyStr · $usdStr", style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
+
+                // 10-week (70-day) interactive heatmap grid
+                val dayKeys = remember {
+                    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                    val cal = Calendar.getInstance()
+                    (69 downTo 0).map { offset ->
+                        val c = cal.clone() as Calendar
+                        c.add(Calendar.DAY_OF_YEAR, -offset)
+                        fmt.format(c.time)
+                    }
+                }
+                fun metricVal(d: AiDailyUsage?): Double {
+                    if (d == null) return 0.0
+                    return when (heatmapMetric) {
+                        0 -> d.calls.toDouble()
+                        1 -> (d.promptTokens + d.completionTokens).toDouble()
+                        else -> d.costCny + d.costUsd * 7.2
+                    }
+                }
+                val maxVal = remember(usageStats.daily, heatmapMetric) {
+                    dayKeys.maxOfOrNull { metricVal(usageStats.daily[it]) }?.coerceAtLeast(1.0) ?: 1.0
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .edgeFadeHorizontal(leftFraction = 0.01f, rightFraction = 0.03f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (week in 0 until 10) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (day in 0 until 7) {
+                                val key = dayKeys[week * 7 + day]
+                                val v = metricVal(usageStats.daily[key])
+                                val intensity = when {
+                                    v <= 0.0 -> 0
+                                    v / maxVal < 0.25 -> 1
+                                    v / maxVal < 0.50 -> 2
+                                    v / maxVal < 0.75 -> 3
+                                    else -> 4
+                                }
+                                val cellColor by animateColorAsState(
+                                    targetValue = when (intensity) {
+                                        0 -> t.surfaceTonal
+                                        1 -> t.accent.copy(alpha = 0.26f)
+                                        2 -> t.accent.copy(alpha = 0.48f)
+                                        3 -> t.accent.copy(alpha = 0.74f)
+                                        else -> t.accent
+                                    },
+                                    animationSpec = tween(220),
+                                    label = "heat-cell"
+                                )
+                                val isSel = selectedDayKey == key
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(cellColor)
+                                        .border(if (isSel) 1.5.dp else 0.dp, if (isSel) t.ink else Color.Transparent, RoundedCornerShape(5.dp))
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                            selectedDayKey = key
+                                        }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    BasicText("近 70 天（点击格子查看当日明细）", style = TextStyle(color = t.muted, fontSize = 10.5.sp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BasicText("少", style = TextStyle(color = t.muted, fontSize = 9.5.sp))
+                        listOf(0f, 0.26f, 0.48f, 0.74f, 1f).forEach { a ->
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (a == 0f) t.surfaceTonal else t.accent.copy(alpha = a))
+                            )
+                        }
+                        BasicText("多", style = TextStyle(color = t.muted, fontSize = 9.5.sp))
+                    }
+                }
+
+                AnimatedVisibility(visible = selectedDayKey != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    val dk = selectedDayKey.orEmpty()
+                    val du = usageStats.daily[dk] ?: AiDailyUsage()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.surfaceTonal)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText("$dk · ${du.calls} 次", style = TextStyle(color = t.ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
+                        BasicText(
+                            text = "${du.promptTokens + du.completionTokens} tok · ¥${String.format(Locale.US, "%.4f", du.costCny)} / $${String.format(Locale.US, "%.4f", du.costUsd)}",
+                            style = TextStyle(color = t.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                        )
+                    }
                 }
             }
 
@@ -525,6 +755,148 @@ fun AiSettingsScreen(
         }
     }
 
+    // Provider Add / Edit Dialog (substantive edit persisted to store)
+    if (editingProviderId != null) {
+        val isNew = editingProviderId == "__new__"
+        val existing = if (isNew) {
+            AiProviderConfig(
+                presetId = "custom_${System.currentTimeMillis()}",
+                providerName = "",
+                baseUrl = "",
+                apiKey = "",
+                defaultCurrency = "¥",
+                models = emptyList(),
+                selectedModel = "",
+                maxTokens = 4096,
+                enabled = true
+            )
+        } else {
+            draftMap[editingProviderId] ?: current
+        }
+
+        var name by remember(editingProviderId) { mutableStateOf(existing.providerName) }
+        var baseUrl by remember(editingProviderId) { mutableStateOf(existing.baseUrl) }
+        var apiKey by remember(editingProviderId) { mutableStateOf(existing.apiKey) }
+        var currency by remember(editingProviderId) { mutableStateOf(existing.defaultCurrency) }
+        var maxTokStr by remember(editingProviderId) { mutableStateOf(existing.maxTokens.toString()) }
+        var enabledFlag by remember(editingProviderId) { mutableStateOf(existing.enabled) }
+
+        Dialog(onDismissRequest = { editingProviderId = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vocabSurface(shape = RoundedCornerShape(24.dp), isModal = true)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                BasicText(if (isNew) "新增服务商" else "编辑服务商", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                AiInputBox(label = "名称", value = name, placeholder = "如：My OneAPI / 硅基流动", onValueChange = { name = it })
+                AiInputBox(label = "Base URL", value = baseUrl, placeholder = "https://api.example.com/v1", onValueChange = { baseUrl = it })
+                AiInputBox(label = "API Key", value = apiKey, placeholder = "sk-...", onValueChange = { apiKey = it })
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        AiInputBox(label = "Max Tokens (≤128000)", value = maxTokStr, placeholder = "4096", onValueChange = { maxTokStr = it })
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                currency = if (currency == "¥") "$" else "¥"
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        BasicText("货币 $currency", maxLines = 1, softWrap = false, style = TextStyle(color = t.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    BasicText("启用该服务商", style = TextStyle(color = t.inkSecondary, fontSize = 12.5.sp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (enabledFlag) t.accent else t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { enabledFlag = !enabledFlag }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        BasicText(if (enabledFlag) "已启用" else "未启用", maxLines = 1, softWrap = false, style = TextStyle(color = if (enabledFlag) t.onAccent else t.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { editingProviderId = null }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) { BasicText("取消", maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 13.sp)) }
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                val targetId = existing.presetId
+                                val savedName = name.trim().ifBlank { "自定义服务商" }
+                                val savedMaxTok = maxTokStr.toIntOrNull()?.coerceIn(64, MAX_TOKENS_LIMIT) ?: existing.maxTokens
+                                val updated = existing.copy(
+                                    providerName = savedName,
+                                    baseUrl = baseUrl.trim(),
+                                    apiKey = apiKey.trim(),
+                                    defaultCurrency = currency,
+                                    maxTokens = savedMaxTok,
+                                    enabled = enabledFlag
+                                )
+                                val nextMap = draftMap + (targetId to updated)
+                                draftMap = nextMap
+                                if (isNew) currentId = targetId
+                                onUpdateConfigs(nextMap, currentId)
+                                onNotify(if (isNew) "已新增服务商：$savedName" else "已保存修改：$savedName")
+                                editingProviderId = null
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) { BasicText("保存", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
+                }
+            }
+        }
+    }
+
+    // Delete Provider Confirmation Dialog
+    if (deleteConfirmId != null) {
+        val targetId = deleteConfirmId!!
+        val targetName = draftMap[targetId]?.providerName ?: targetId
+        Dialog(onDismissRequest = { deleteConfirmId = null }) {
+            Column(
+                modifier = Modifier.fillMaxWidth().vocabSurface(shape = RoundedCornerShape(22.dp), isModal = true).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BasicText("删除服务商？", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                BasicText("确定永久删除「$targetName」及其模型价格配置吗？", style = TextStyle(color = t.muted, fontSize = 13.sp, lineHeight = 19.sp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.surfaceTonal)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { deleteConfirmId = null }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) { BasicText("取消", maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 13.sp)) }
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.again)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                val nextMap = draftMap - targetId
+                                if (nextMap.isNotEmpty()) {
+                                    val nextActive = if (currentId == targetId) nextMap.keys.first() else currentId
+                                    draftMap = nextMap
+                                    currentId = nextActive
+                                    onUpdateConfigs(nextMap, nextActive)
+                                    onNotify("已删除服务商：$targetName")
+                                }
+                                deleteConfirmId = null
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) { BasicText("确认删除", maxLines = 1, softWrap = false, style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
+                }
+            }
+        }
+    }
+
+    // Searchable Multi-Select Model Picker Dialog
     if (showModelPicker) {
         val filteredModels = remember(current.models, modelSearchQuery) {
             val q = modelSearchQuery.trim().lowercase()
@@ -626,7 +998,7 @@ fun AiSettingsScreen(
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showModelPicker = false }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
-                    ) { BasicText("取消", style = TextStyle(color = t.ink, fontSize = 13.sp)) }
+                    ) { BasicText("取消", maxLines = 1, softWrap = false, style = TextStyle(color = t.ink, fontSize = 13.sp)) }
                     Box(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(t.accent)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
@@ -636,12 +1008,15 @@ fun AiSettingsScreen(
                                     nextEnabled.isNotEmpty() -> nextEnabled.first()
                                     else -> ""
                                 }
-                                patchCurrent { it.copy(enabledModels = nextEnabled, selectedModel = nextDefault) }
+                                val nextPrices = current.prices.toMutableMap().apply {
+                                    nextEnabled.forEach { m -> putIfAbsent(m, AiModelPrice(modelId = m, currency = current.defaultCurrency)) }
+                                }
+                                patchCurrent { it.copy(enabledModels = nextEnabled, selectedModel = nextDefault, prices = nextPrices) }
                                 showModelPicker = false
                             }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
-                    ) { BasicText("确认 (${tempSelected.size})", style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
+                    ) { BasicText("确认 (${tempSelected.size})", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
                 }
             }
         }
@@ -687,6 +1062,8 @@ private fun AiInputBox(
             if (trailingText != null && onTrailingClick != null) {
                 BasicText(
                     text = trailingText,
+                    maxLines = 1,
+                    softWrap = false,
                     style = TextStyle(color = t.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                     modifier = Modifier
                         .padding(start = 8.dp)

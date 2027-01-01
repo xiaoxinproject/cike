@@ -30,10 +30,10 @@ fun Modifier.vocabBackdrop(): Modifier {
         AppMaterialStyle.GLASS -> this.background(
             Brush.linearGradient(
                 colors = listOf(
-                    t.accent.copy(alpha = if (t.isDark) 0.30f else 0.19f),
+                    t.accent.copy(alpha = if (t.isDark) 0.36f else 0.25f),
                     t.canvas,
-                    t.accentTonal.copy(alpha = if (t.isDark) 0.62f else 0.85f),
-                    t.accent.copy(alpha = if (t.isDark) 0.18f else 0.11f)
+                    t.accentTonal.copy(alpha = if (t.isDark) 0.68f else 0.92f),
+                    t.accent.copy(alpha = if (t.isDark) 0.24f else 0.16f)
                 ),
                 start = Offset.Zero,
                 end = Offset(900f, 1900f)
@@ -70,9 +70,9 @@ fun Modifier.vocabSurface(
         }
         AppMaterialStyle.GLASS -> {
             val baseColor = if (useTonalFill) t.accentTonal else t.surface
-            val topAlpha = if (isModal) (if (t.isDark) 0.94f else 0.96f) else (if (t.isDark) 0.72f else 0.84f)
-            val midAlpha = if (isModal) (if (t.isDark) 0.90f else 0.93f) else (if (t.isDark) 0.58f else 0.72f)
-            val botAlpha = if (isModal) (if (t.isDark) 0.88f else 0.91f) else (if (t.isDark) 0.52f else 0.66f)
+            val topAlpha = if (isModal) (if (t.isDark) 0.78f else 0.82f) else (if (t.isDark) 0.48f else 0.56f)
+            val midAlpha = if (isModal) (if (t.isDark) 0.72f else 0.76f) else (if (t.isDark) 0.34f else 0.40f)
+            val botAlpha = if (isModal) (if (t.isDark) 0.68f else 0.72f) else (if (t.isDark) 0.26f else 0.32f)
             val frostedFill = Brush.verticalGradient(
                 colors = listOf(
                     baseColor.copy(alpha = topAlpha),
@@ -82,7 +82,7 @@ fun Modifier.vocabSurface(
             )
             val sheenOverlay = Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (t.isDark) 0.11f else 0.42f),
+                    Color.White.copy(alpha = if (t.isDark) 0.14f else 0.50f),
                     Color.Transparent,
                     t.accent.copy(alpha = if (t.isDark) 0.08f else 0.05f)
                 ),

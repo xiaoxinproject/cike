@@ -53,6 +53,7 @@ data class AiProviderConfig(
     val temperature: Float = 0.7f,
     val maxTokens: Int = 1024,
     val systemPrompt: String = "你是一位专业的英语词汇助教，擅长词根词缀助记、地道例句和简洁清晰的中文讲解。",
+    val defaultCurrency: String = "¥",
     val enabled: Boolean = false
 )
 
@@ -71,6 +72,7 @@ class AiConfigStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun loadAll(): Map<String, AiProviderConfig> {
+        val initialized = prefs.getBoolean(KEY_INITIALIZED, false)
         val raw = prefs.getString(KEY_PROVIDERS_JSON, "").orEmpty()
         val parsed = if (raw.isBlank()) {
             emptyMap()
@@ -78,8 +80,15 @@ class AiConfigStore(context: Context) {
             runCatching { json.decodeFromString<Map<String, AiProviderConfig>>(raw) }
                 .getOrDefault(emptyMap())
         }
-        return AiProviderPreset.entries.associate { preset ->
-            preset.id to (parsed[preset.id] ?: defaultConfig(preset))
+        if (!initialized && parsed.isEmpty()) {
+            val defaults = AiProviderPreset.entries.associate { preset ->
+                preset.id to defaultConfig(preset)
+            }
+            prefs.edit().putBoolean(KEY_INITIALIZED, true).apply()
+            return defaults
+        }
+        return parsed.ifEmpty {
+            AiProviderPreset.entries.associate { preset -> preset.id to defaultConfig(preset) }
         }
     }
 
@@ -91,6 +100,7 @@ class AiConfigStore(context: Context) {
     fun saveAll(configs: Map<String, AiProviderConfig>, activePresetId: String) {
         val encoded = json.encodeToString(configs)
         prefs.edit()
+            .putBoolean(KEY_INITIALIZED, true)
             .putString(KEY_PROVIDERS_JSON, encoded)
             .putString(KEY_ACTIVE_PRESET, activePresetId)
             .apply()
@@ -100,6 +110,7 @@ class AiConfigStore(context: Context) {
         presetId = preset.id,
         providerName = preset.label,
         baseUrl = preset.defaultBaseUrl,
+        defaultCurrency = preset.defaultCurrency,
         models = preset.defaultModels,
         selectedModel = preset.defaultModels.firstOrNull().orEmpty(),
         prices = preset.defaultModels.associateWith {
@@ -110,6 +121,7 @@ class AiConfigStore(context: Context) {
     companion object {
         private const val KEY_PROVIDERS_JSON = "providers_json"
         private const val KEY_ACTIVE_PRESET = "active_preset_id"
+        private const val KEY_INITIALIZED = "providers_initialized"
 
         fun normalizeBaseUrl(raw: String): String {
             return raw.trim().trimEnd('/')

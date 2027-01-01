@@ -274,7 +274,7 @@ fun AiPodcastDialog(
                         .clickable(enabled = !loading, interactionSource = remember { MutableInteractionSource() }, indication = null) { generate() }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
-                ) { BasicText("重生成", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
+                ) { BasicText("重新生成", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) }
             }
         }
     }

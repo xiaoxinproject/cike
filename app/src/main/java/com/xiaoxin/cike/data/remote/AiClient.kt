@@ -18,6 +18,18 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Serializable
+data class AiDailyUsage(
+    val calls: Int = 0,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val costCny: Double = 0.0,
+    val costUsd: Double = 0.0
+)
 
 @Serializable
 data class AiUsageStats(
@@ -27,7 +39,8 @@ data class AiUsageStats(
     val totalCostCny: Double = 0.0,
     val totalCostUsd: Double = 0.0,
     val lastCallModel: String = "",
-    val lastCallAtMs: Long = 0L
+    val lastCallAtMs: Long = 0L,
+    val daily: Map<String, AiDailyUsage> = emptyMap()
 )
 
 class AiUsageStore(context: Context) {
@@ -42,6 +55,19 @@ class AiUsageStore(context: Context) {
 
     fun record(promptTokens: Int, completionTokens: Int, cost: Double, currency: String, model: String) {
         val prev = load()
+        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val prevDay = prev.daily[todayKey] ?: AiDailyUsage()
+        val updatedDay = prevDay.copy(
+            calls = prevDay.calls + 1,
+            promptTokens = prevDay.promptTokens + promptTokens.coerceAtLeast(0),
+            completionTokens = prevDay.completionTokens + completionTokens.coerceAtLeast(0),
+            costCny = if (currency == "¥") prevDay.costCny + cost else prevDay.costCny,
+            costUsd = if (currency == "$") prevDay.costUsd + cost else prevDay.costUsd
+        )
+        val trimmedDaily = (prev.daily + (todayKey to updatedDay)).entries
+            .sortedByDescending { it.key }
+            .take(90)
+            .associate { it.key to it.value }
         val updated = prev.copy(
             totalCalls = prev.totalCalls + 1,
             totalPromptTokens = prev.totalPromptTokens + promptTokens.coerceAtLeast(0),
@@ -49,7 +75,8 @@ class AiUsageStore(context: Context) {
             totalCostCny = if (currency == "¥") prev.totalCostCny + cost else prev.totalCostCny,
             totalCostUsd = if (currency == "$") prev.totalCostUsd + cost else prev.totalCostUsd,
             lastCallModel = model,
-            lastCallAtMs = System.currentTimeMillis()
+            lastCallAtMs = System.currentTimeMillis(),
+            daily = trimmedDaily
         )
         prefs.edit().putString("stats_json", json.encodeToString(updated)).apply()
     }

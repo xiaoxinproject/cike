@@ -20,6 +20,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,12 +50,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordCard
+import com.xiaoxin.cike.ui.components.KeycapHint
+import com.xiaoxin.cike.ui.components.rememberHasHardwareKeyboard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
@@ -74,6 +84,8 @@ fun BlindListenScreen(
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
+    val hasHwKeyboard = rememberHasHardwareKeyboard()
+    val focusRequester = remember { FocusRequester() }
     val targets = remember(cards) { cards.filter { !it.isSlashed }.shuffled().take(15) }
     var index by remember { mutableIntStateOf(0) }
     var correctCount by remember { mutableIntStateOf(0) }
@@ -126,6 +138,7 @@ fun BlindListenScreen(
         }
     }
 
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     LaunchedEffect(current?.keyHash) {
         if (current != null) {
             shownAtMs = System.currentTimeMillis()
@@ -139,6 +152,32 @@ fun BlindListenScreen(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown || current == null) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.Spacebar -> { onSpeak(current.word); true }
+                    Key.Enter -> { if (pickedKey != null) { index += 1; true } else false }
+                    Key.One, Key.Two, Key.Three, Key.Four -> {
+                        val idx = when (ev.key) { Key.One -> 0; Key.Two -> 1; Key.Three -> 2; else -> 3 }
+                        val opt = options.getOrNull(idx)
+                        if (pickedKey == null && opt != null) {
+                            pickedKey = opt.keyHash
+                            val elapsed = (System.currentTimeMillis() - shownAtMs).coerceIn(200L, 30_000L)
+                            if (opt.keyHash == current.keyHash) {
+                                correctCount += 1
+                                onRecordOutcome(current.keyHash, true, elapsed)
+                            } else {
+                                onRecordOutcome(current.keyHash, false, elapsed)
+                                onRecordConfusion(current.keyHash, opt.keyHash)
+                            }
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -263,7 +302,10 @@ fun BlindListenScreen(
                             }
                         }
                         if (pagePicked == null) {
-                            BasicText("点击重播读音 · 盲听选义", style = TextStyle(color = t.muted, fontSize = 13.5.sp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                BasicText("点击重播读音 · 盲听选义", style = TextStyle(color = t.muted, fontSize = 13.5.sp))
+                                if (hasHwKeyboard) KeycapHint("Space")
+                            }
                         } else {
                             BasicText(pageCard.word, style = TextStyle(color = t.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold))
                             if (pageCard.phonetic.isNotBlank()) {
@@ -321,10 +363,20 @@ fun BlindListenScreen(
                                     }
                                     .padding(horizontal = 16.dp, vertical = 14.dp)
                             ) {
-                                BasicText(
-                                    text = "${('A' + idx)}.  ${opt.coreMeanings.joinToString("；").ifBlank { opt.explanation.take(22) }}",
-                                    style = TextStyle(color = t.ink, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    BasicText(
+                                        text = "${('A' + idx)}.  ${opt.coreMeanings.joinToString("；").ifBlank { opt.explanation.take(22) }}",
+                                        style = TextStyle(color = t.ink, fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (hasHwKeyboard) {
+                                        KeycapHint(label = "${idx + 1}", modifier = Modifier.padding(start = 10.dp))
+                                    }
+                                }
                             }
                         }
 
@@ -341,7 +393,10 @@ fun BlindListenScreen(
                                     .padding(vertical = 13.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                BasicText(if (index + 1 >= targets.size) "查看结果" else "下一题 →", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    BasicText(if (index + 1 >= targets.size) "查看结果" else "下一题 →", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                                    if (hasHwKeyboard) KeycapHint("Enter", onAccent = true)
+                                }
                             }
                         }
                         Spacer(Modifier.height(4.dp))

@@ -52,6 +52,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoxin.cike.data.model.WordCard
+import com.xiaoxin.cike.ui.components.KeycapHint
+import com.xiaoxin.cike.ui.components.rememberHasHardwareKeyboard
 import com.xiaoxin.cike.ui.theme.LocalVocabTokens
 import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
@@ -69,6 +71,7 @@ fun ClozePracticeScreen(
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
+    val hasHwKeyboard = rememberHasHardwareKeyboard()
     val targets = remember(cards) {
         cards.filter { !it.isSlashed && it.exampleEn.isNotBlank() }.shuffled().take(15)
     }
@@ -284,14 +287,20 @@ fun ClozePracticeScreen(
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { submit() }
                                     .padding(vertical = 13.dp),
                                 contentAlignment = Alignment.Center
-                            ) { BasicText("校验", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)) }
+                            ) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    BasicText("校验", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                                    if (hasHwKeyboard) KeycapHint("Enter", onAccent = true)
+                                } }
                         } else {
                             Box(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp)).background(t.accent)
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { index += 1 }
                                     .padding(vertical = 13.dp),
                                 contentAlignment = Alignment.Center
-                            ) { BasicText(if (index + 1 >= targets.size) "查看结果" else "下一题 →", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)) }
+                            ) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    BasicText(if (index + 1 >= targets.size) "查看结果" else "下一题 →", maxLines = 1, softWrap = false, style = TextStyle(color = t.onAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                                    if (hasHwKeyboard) KeycapHint("Enter", onAccent = true)
+                                } }
                         }
                     }
                     Spacer(Modifier.height(4.dp))

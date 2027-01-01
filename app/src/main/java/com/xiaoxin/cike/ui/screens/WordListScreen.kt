@@ -3,7 +3,9 @@ package com.xiaoxin.cike.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,6 +57,7 @@ import com.xiaoxin.cike.ui.theme.edgeFadeHorizontal
 import com.xiaoxin.cike.ui.theme.edgeFadeVertical
 import com.xiaoxin.cike.ui.theme.vocabSurface
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WordListScreen(
     title: String,
@@ -78,6 +83,7 @@ fun WordListScreen(
     modifier: Modifier = Modifier
 ) {
     val t = LocalVocabTokens.current
+    val haptics = LocalHapticFeedback.current
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableStateOf(0) } // 0 = 全部, 1 = 收藏, 2 = 错词
     var selectedChapter by remember { mutableStateOf("全部") }
@@ -217,18 +223,6 @@ fun WordListScreen(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (batchMode) t.accentTonal else t.surfaceTonal)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            batchMode = !batchMode
-                            selectedKeys = emptySet()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    BasicText("多选", style = TextStyle(color = if (batchMode) t.accent else t.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
-                }
             }
             if (!batchMode && filtered.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -320,13 +314,26 @@ fun WordListScreen(
                         .fillMaxWidth()
                         .vocabSurface(shape = RoundedCornerShape(16.dp))
                         .border(if (isSelected) 1.5.dp else 0.dp, if (isSelected) t.accent else Color.Transparent, RoundedCornerShape(16.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            if (batchMode) {
-                                selectedKeys = if (isSelected) selectedKeys - card.keyHash else selectedKeys + card.keyHash
-                            } else {
-                                editingCard = card
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                if (batchMode) {
+                                    selectedKeys = if (isSelected) selectedKeys - card.keyHash else selectedKeys + card.keyHash
+                                } else {
+                                    editingCard = card
+                                }
+                            },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (!batchMode) {
+                                    batchMode = true
+                                    selectedKeys = setOf(card.keyHash)
+                                } else {
+                                    selectedKeys = if (isSelected) selectedKeys - card.keyHash else selectedKeys + card.keyHash
+                                }
                             }
-                        }
+                        )
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically

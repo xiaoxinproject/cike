@@ -86,6 +86,8 @@ import com.xiaoxin.cike.data.remote.AiProviderConfig
 import com.xiaoxin.cike.data.remote.AiTextResult
 import com.xiaoxin.cike.data.remote.AiUsageStore
 import com.xiaoxin.cike.ui.components.AiCritiqueDialog
+import com.xiaoxin.cike.ui.components.KeycapHint
+import com.xiaoxin.cike.ui.components.rememberHasHardwareKeyboard
 import com.xiaoxin.cike.ui.components.AiStoryDialog
 import com.xiaoxin.cike.domain.study.ActiveStudySnapshot
 import com.xiaoxin.cike.domain.study.ChoiceOptionItem
@@ -954,10 +956,21 @@ private fun AdaptiveChoiceCard(
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                BasicText(
-                    text = "${('A' + idx)}.  ${opt.meaningText}",
-                    style = TextStyle(color = t.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                )
+                val hasHwKeyboard = rememberHasHardwareKeyboard()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        text = "${('A' + idx)}.  ${opt.meaningText}",
+                        style = TextStyle(color = t.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasHwKeyboard) {
+                        KeycapHint(label = "${idx + 1}", modifier = Modifier.padding(start = 10.dp))
+                    }
+                }
                 if (wrongPicked && (isRevealed || opt.isCorrect)) {
                     BasicText(
                         text = opt.wordEnglish,
