@@ -538,8 +538,7 @@ fun WordListScreen(
             ) {
                 BasicText("AI 批量补全字段", style = TextStyle(color = t.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                 BasicText(
-                    text = "将为选中的 ${targets.size} 个单词补全缺失的英文例句、中文翻译与助记笔记。
-预估消耗约 ${estPrompt + estCompletion} Tokens（约 $estCostText）。",
+                    text = "将为选中的 ${targets.size} 个单词补全缺失的英文例句、中文翻译与助记笔记。\n预估消耗约 ${estPrompt + estCompletion} Tokens（约 $estCostText）。",
                     style = TextStyle(color = t.muted, fontSize = 12.5.sp, lineHeight = 19.sp)
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
