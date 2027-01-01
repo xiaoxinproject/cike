@@ -139,7 +139,7 @@ class AiConfigStore(context: Context) {
                 if (code !in 200..299) {
                     return@runCatching AiFetchResult.Error("HTTP $code：${body.take(80).ifBlank { "拉取失败" }}")
                 }
-                val root = json.parseToJsonElement(body).jsonObject
+                val root = Json.parseToJsonElement(body).jsonObject
                 val dataArr = root["data"]?.jsonArray ?: root["models"]?.jsonArray
                 val list = dataArr
                     ?.mapNotNull { el ->
